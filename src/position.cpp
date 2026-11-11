@@ -1240,7 +1240,7 @@ Value Position::detect_chases(int d, int ply) {
 
 // Tests whether the position may end the game by rule 60, insufficient material, draw repetition,
 // perpetual check repetition or perpetual chase repetition that allows a player to claim a game result.
-bool Position::rule_judge(Value& result, int ply) {
+bool Position::rule_judge(Value& result, int ply, bool adjudicateMaterial) {
 
     // Restore rule 60 by adding back the checks
     int end = std::min(st->rule60 + std::max(0, st->check10[WHITE] - 10)
@@ -1261,8 +1261,26 @@ bool Position::rule_judge(Value& result, int ply) {
 
             // Return a score if a position repeats once earlier but strictly
             // after the root, or repeats twice before or at the root.
-            if (stp->key == st->key && (++cnt == 2 || ply > i))
+            if (stp->key == st->key && (++cnt == 2 || ply > i
+                                       || RuleConfig::repetitionRule == RuleConfig::RepetitionRule::SKY
+                                       || RuleConfig::repetitionRule == RuleConfig::RepetitionRule::ASIAN))
             {
+                if (RuleConfig::repetitionRule == RuleConfig::RepetitionRule::SKY)
+                {
+                    result = !checkThem && !checkUs ? detect_sky_cycle(i, ply)
+                           : !checkUs              ? mate_in(ply)
+                           : !checkThem            ? mated_in(ply)
+                                                   : VALUE_DRAW;
+                    return true;
+                }
+                if (RuleConfig::repetitionRule == RuleConfig::RepetitionRule::ASIAN)
+                {
+                    result = !checkThem && !checkUs ? detect_asian_cycle(i, ply)
+                           : !checkUs              ? mate_in(ply)
+                           : !checkThem            ? mated_in(ply)
+                                                   : VALUE_DRAW;
+                    return true;
+                }
                 if (!checkThem && !checkUs)
                 {
                     // Copy the current position to a rollback struct, so we don't need to do those moves again
@@ -1312,7 +1330,7 @@ bool Position::rule_judge(Value& result, int ply) {
     }
 
     // Draw by insufficient material
-    if (count<PAWN>() == 0)
+    if (adjudicateMaterial && count<PAWN>() == 0)
     {
         enum DrawLevel : int {
             NO_DRAW,      // There is no drawing situation exists

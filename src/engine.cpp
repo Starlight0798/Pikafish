@@ -38,6 +38,7 @@
 #include "position.h"
 #include "search.h"
 #include "shm.h"
+#include "skyrule.h"
 #include "types.h"
 #include "uci.h"
 #include "ucioption.h"
@@ -105,6 +106,22 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
     options.add("Move Overhead", Option(10, 0, 5000));
 
     options.add("nodestime", Option(0, 0, 10000));
+
+    options.add(
+      "Repetition Rule",
+      Option("ComputerRule var ComputerRule var SkyRule var AsianRule", "ComputerRule", [this](const Option& o) {
+          const auto rule = o == "SkyRule"   ? RuleConfig::RepetitionRule::SKY
+                          : o == "AsianRule" ? RuleConfig::RepetitionRule::ASIAN
+                                             : RuleConfig::RepetitionRule::COMPUTER;
+          if (rule != RuleConfig::repetitionRule)
+          {
+              stop();
+              wait_for_search_finished();
+              RuleConfig::repetitionRule = rule;
+              search_clear();
+          }
+          return std::nullopt;
+      }));
 
     options.add("UCI_ShowWDL", Option(false));
 

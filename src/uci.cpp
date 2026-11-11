@@ -485,6 +485,15 @@ void UCIEngine::benchmark(std::istream& args) {
 }
 
 void UCIEngine::setoption(std::istringstream& is) {
+    // Rule callbacks must stop a live search before the usual option barrier.
+    // Otherwise an infinite search would prevent the callback from ever running.
+    std::istringstream request(is.str());
+    std::string token, name;
+    while (request >> token && token != "name") {}
+    while (request >> token && token != "value")
+        name += (name.empty() ? "" : " ") + token;
+    if (name == "Repetition Rule")
+        engine.stop();
     engine.wait_for_search_finished();
     engine.get_options().setoption(is);
 }
