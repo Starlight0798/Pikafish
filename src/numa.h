@@ -1145,6 +1145,18 @@ class NumaConfig {
             }
         }
 
+        // Compatibility layers may omit GetNumaProcessorNodeEx. Keep a usable
+        // single-node topology when active processors are still available.
+        if (cfg.nodes.empty())
+            for (WORD procGroup = 0; procGroup < numProcGroups; ++procGroup)
+                for (DWORD number = 0; number < GetActiveProcessorCount(procGroup); ++number)
+                {
+                    const CpuIndex c = static_cast<CpuIndex>(procGroup) * WIN_PROCESSOR_GROUP_SIZE
+                                     + static_cast<CpuIndex>(number);
+                    if (is_cpu_allowed(c))
+                        cfg.add_cpu_to_node(NumaIndex{0}, c);
+                }
+
 #else
 
         abort();  // should not reach here
