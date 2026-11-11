@@ -40,6 +40,9 @@
 #include "thread.h"
 #include "timeman.h"
 #include "tt.h"
+#ifdef ULTRAFAST_TUNE
+    #include "tune.h"
+#endif
 #include "types.h"
 #include "uci.h"
 #include "ucioption.h"
@@ -54,6 +57,41 @@ inline int lmr_divisor(int depth) {
 using namespace Search;
 
 namespace {
+
+// Experimental UCI knobs for fixed 10-50 ms searches. Normal builds keep constants.
+#ifdef ULTRAFAST_TUNE
+int UFAspirationDelta     = 10;
+int UFLmrOffset           = 858;
+int UFLmrHistory          = 956;
+int UFQuietMoveBase       = 3;
+int UFQuietFutility       = 313;
+int UFRootImprovementDrop = 3;
+int UFAspirationGrowth    = 44;
+int UFHistoryRetention    = 747;
+int UFQMoveCount          = 2;
+int UFQFutility           = 219;
+TUNE(SetRange(6, 24), UFAspirationDelta);
+TUNE(SetRange(346, 1370), UFLmrOffset);
+TUNE(SetRange(700, 1200), UFLmrHistory);
+TUNE(SetRange(2, 7), UFQuietMoveBase);
+TUNE(SetRange(249, 441), UFQuietFutility);
+TUNE(SetRange(0, 3), UFRootImprovementDrop);
+TUNE(SetRange(32, 80), UFAspirationGrowth);
+TUNE(SetRange(600, 850), UFHistoryRetention);
+TUNE(SetRange(2, 4), UFQMoveCount);
+TUNE(SetRange(180, 283), UFQFutility);
+#else
+constexpr int UFAspirationDelta     = 10;
+constexpr int UFLmrOffset           = 858;
+constexpr int UFLmrHistory          = 956;
+constexpr int UFQuietMoveBase       = 3;
+constexpr int UFQuietFutility       = 313;
+constexpr int UFRootImprovementDrop = 3;
+constexpr int UFAspirationGrowth    = 44;
+constexpr int UFHistoryRetention    = 747;
+constexpr int UFQMoveCount          = 2;
+constexpr int UFQFutility           = 219;
+#endif
 
 constexpr u64 NODES_LIMIT_OUTPUT = 10'000'000;
 
@@ -315,7 +353,7 @@ bool Search::Worker::iterative_deepening() {
 
     for (Color c : {WHITE, BLACK})
         for (int i = 0; i < UINT_16_HISTORY_SIZE; i++)
-            mainHistory[c][i] = mainHistory[c][i] * 747 / 1024;
+            mainHistory[c][i] = mainHistory[c][i] * UFHistoryRetention / 1024;
 
     // Iterative deepening loop until requested to stop or the target depth is reached
     while (rootDepth + 1 < MAX_PLY && !threads.stop
@@ -354,7 +392,8 @@ bool Search::Worker::iterative_deepening() {
             selDepth = 0;
 
             // Reset aspiration window starting size
-            delta     = 10 + threadIdx % 8 + std::abs(rootMoves[pvIdx].meanSquaredScore) / 39201;
+            delta = UFAspirationDelta + threadIdx % 8
+                  + std::abs(rootMoves[pvIdx].meanSquaredScore) / 39201;
             Value avg = rootMoves[pvIdx].averageScore;
             alpha     = std::max(avg - delta, -VALUE_INFINITE);
             beta      = std::min(avg + delta, VALUE_INFINITE);
@@ -420,7 +459,7 @@ bool Search::Worker::iterative_deepening() {
                 else
                     break;
 
-                delta += 44 * delta / 128;
+                delta += UFAspirationGrowth * delta / 128;
 
                 assert(alpha >= -VALUE_INFINITE && beta <= VALUE_INFINITE);
             }
@@ -1108,7 +1147,7 @@ moves_loop:  // When in check, search starts here
             if (pos.major_material(us) && !is_loss(bestValue))
             {
                 // Skip quiet moves if movecount exceeds our threshold
-                if (moveCount >= (3 + depth * depth) / (2 - improving))
+                if (moveCount >= (UFQuietMoveBase + depth * depth) / (2 - improving))
                     mp.skip_quiet_moves();
 
                 // Reduced depth of the next LMR search
@@ -1150,7 +1189,8 @@ moves_loop:  // When in check, search starts here
                     lmrDepth += history / lmr_divisor(depth);
 
                     Value futilityValue =
-                      ss->staticEval + 132 * lmrDepth + 107 * (ss->staticEval > alpha) + 313;
+                      ss->staticEval + 132 * lmrDepth + 107 * (ss->staticEval > alpha)
+                      + UFQuietFutility;
 
                     // Futility pruning: parent node
                     // (*Scaler): Generally, more frequent futility pruning scales well
@@ -1260,7 +1300,7 @@ moves_loop:  // When in check, search starts here
                + (ttData.depth >= depth) * (1136 + cutNode * 920);
 
         // Base reduction offset to compensate for other tweaks
-        r += 858;
+        r += UFLmrOffset;
 
         r -= moveCount * 64;
         r -= std::abs(correctionValue) / 30382;
@@ -1291,7 +1331,7 @@ moves_loop:  // When in check, search starts here
               / 1024;
 
         // Decrease/increase reduction for moves with a good/bad history
-        r -= ss->statScore * 956 / 8192;
+        r -= ss->statScore * UFLmrHistory / 8192;
 
         if (!capture && !is_decisive(alpha))
             r += 3 * std::clamp(alpha - eval, -65, 92);
@@ -1479,7 +1519,7 @@ moves_loop:  // When in check, search starts here
 
                 // Reduce other moves if we have found at least one score improvement
                 if (depth > 3 && depth < 11 && !is_decisive(value))
-                    depth -= 3;
+                    depth -= rootNode ? UFRootImprovementDrop : 3;
 
                 assert(depth > 0);
                 alpha = value;  // Update alpha! Always alpha < beta
@@ -1716,7 +1756,7 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
         if (bestValue > alpha)
             alpha = bestValue;
 
-        futilityBase = ss->staticEval + 219;
+        futilityBase = ss->staticEval + UFQFutility;
     }
 
     const PieceToHistory* contHist[] = {(ss - 1)->continuationHistory};
@@ -1746,7 +1786,7 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
             // Futility pruning and moveCount pruning
             if (!givesCheck && move.to_sq() != prevSq && !is_loss(futilityBase))
             {
-                if (moveCount > 2)
+                if (moveCount > UFQMoveCount)
                     continue;
 
                 Value futilityValue = futilityBase + PieceValue[pos.piece_on(move.to_sq())];

@@ -25,6 +25,9 @@
 #include "bitboard.h"
 #include "misc.h"
 #include "position.h"
+#ifdef ULTRAFAST_TUNE
+    #include "tune.h"
+#endif
 
 namespace Stockfish {
 
@@ -45,6 +48,12 @@ enum Stages : i8 {
 
 namespace {
 
+#ifdef ULTRAFAST_TUNE
+int UFQuietSort = 3330;
+TUNE(SetRange(3000, 4667), UFQuietSort);
+#else
+constexpr int UFQuietSort = 3330;
+#endif
 #ifdef USE_AVX512
 // Load the Move, and the ExtMove value, into all lanes of 512-bit registers
 static void splat_extmove(const ExtMove& m, __m512i& move, __m512i& value) {
@@ -322,7 +331,8 @@ dispatch:
             cur    = endBadMoves;
             endCur = generate_and_score<QUIETS>();
 
-            partial_insertion_sort(cur, endCur, -3330 * depth);
+            partial_insertion_sort(cur, endCur, depth <= 4 ? std::max(-14000, -UFQuietSort * depth)
+                                                           : -3330 * depth);
 
             stage = GOOD_QUIET;
             [[fallthrough]];

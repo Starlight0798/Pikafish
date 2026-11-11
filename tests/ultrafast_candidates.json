@@ -1,0 +1,11 @@
+[
+  {"name": "aa-control", "options": {}},
+  {"name": "aspiration-16", "options": {"UFAspirationDelta": 16}},
+  {"name": "lmr-602", "options": {"UFLmrOffset": 602}},
+  {"name": "lmr-1114", "options": {"UFLmrOffset": 1114}},
+  {"name": "history-800", "options": {"UFLmrHistory": 800}},
+  {"name": "quiet-base-5", "options": {"UFQuietMoveBase": 5}},
+  {"name": "quiet-futility-377", "options": {"UFQuietFutility": 377}},
+  {"name": "root-drop-2", "options": {"UFRootImprovementDrop": 2}},
+  {"name": "root-drop-1", "options": {"UFRootImprovementDrop": 1}}
+]
