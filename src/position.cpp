@@ -1136,148 +1136,6 @@ void Position::undo_move(Move m, Piece captured, int id) {
 }
 
 
-// Tests whether a move is legal for chase detection.
-bool Position::chase_legal(Move m) const {
-
-    assert(m.is_ok());
-
-    Color    us       = sideToMove;
-    Square   from     = m.from_sq();
-    Square   to       = m.to_sq();
-    Bitboard occupied = (pieces() ^ from) | to;
-
-    assert(color_of(moved_piece(m)) == us);
-    assert(piece_on(king_square(us)) == make_piece(us, KING));
-
-    // If the moving piece is a king, check whether the destination
-    // square is not under new attack after the move.
-    if (type_of(piece_on(from)) == KING)
-        return !(checkers_to(~us, to, occupied));
-
-    // A non-king move is chase legal if the king is not under new attack after the move.
-    return !(checkers_to(~us, king_square(us), occupied) & ~square_bb(to));
-}
-
-
-// Calculates the chase information for a given color.
-u16 Position::chased(Color c) {
-
-    u16 chase = 0;
-
-    std::swap(c, sideToMove);
-
-    // King and pawn can legally perpetual chase
-    Bitboard attackers = pieces(sideToMove) ^ pieces(sideToMove, KING, PAWN);
-    while (attackers)
-    {
-        Square    from         = pop_lsb(attackers);
-        PieceType attackerType = type_of(piece_on(from));
-        Bitboard  attacks      = attacks_bb(attackerType, from, pieces());
-
-        // Restrict to pinners if pinned, otherwise exclude attacks on unpromoted pawns and checks
-        if (blockers_for_king(sideToMove) & from)
-            attacks &= pinners(~sideToMove) & ~pieces(KING);
-        else
-            attacks &= (pieces(~sideToMove) ^ pieces(~sideToMove, KING, PAWN))
-                     | (pieces(~sideToMove, PAWN) & HalfBB[sideToMove]);
-
-        while (attacks)
-        {
-            Square to = pop_lsb(attacks);
-            Move   m  = Move(from, to);
-
-            if (chase_legal(m))
-            {
-                // Attacks against stronger pieces
-                if ((attackerType == KNIGHT || attackerType == CANNON)
-                    && type_of(piece_on(to)) == ROOK)
-                    chase |= (1 << idBoard[to]);
-                else if ((attackerType == ADVISOR || attackerType == BISHOP)
-                         && type_of(piece_on(to)) & 1)
-                    chase |= (1 << idBoard[to]);
-                // Attacks against potentially unprotected pieces
-                else
-                {
-                    int      id;
-                    bool     trueChase  = true;
-                    Piece    captured   = do_move(m, id);
-                    Bitboard recaptures = attackers_to(to) & pieces(sideToMove);
-                    while (recaptures)
-                    {
-                        Square s = pop_lsb(recaptures);
-                        if (chase_legal(Move(s, to)))
-                        {
-                            trueChase = false;
-                            break;
-                        }
-                    }
-                    undo_move(m, captured, id);
-
-                    if (trueChase)
-                    {
-                        // Exclude mutual/symmetric attacks except pins
-                        if (attackerType == type_of(piece_on(to)))
-                        {
-                            sideToMove = ~sideToMove;
-                            if ((attackerType == KNIGHT && ((between_bb(from, to) ^ to) & pieces()))
-                                || !chase_legal(Move(to, from)))
-                                chase |= (1 << idBoard[to]);
-                            sideToMove = ~sideToMove;
-                        }
-                        else
-                            chase |= (1 << idBoard[to]);
-                    }
-                }
-            }
-        }
-    }
-
-    std::swap(c, sideToMove);
-
-    return chase;
-}
-
-
-// Detects chases from state st - d to state st
-Value Position::detect_chases(int d, int ply) {
-
-    // Grant each piece on board a unique id for each side
-    int whiteId = 0;
-    int blackId = 0;
-    for (Square s = SQ_A0; s <= SQ_I9; ++s)
-        if (board[s] != NO_PIECE)
-            idBoard[s] = color_of(board[s]) == WHITE ? whiteId++ : blackId++;
-
-    Color us = sideToMove, them = ~us;
-
-    // Rollback until we reached st - d
-    u16 chase[COLOR_NB] = {0xFFFF, 0xFFFF};
-    for (int i = 0; i < d; ++i)
-    {
-        if (st->checkersBB)
-            return VALUE_DRAW;
-        else if (!chase[~sideToMove])
-        {
-            if (!chase[sideToMove])
-                break;
-            undo_move(st->move, st->capturedPiece);
-            st = &stateInfos[(stateIdx - i - 1) & (MAX_HIST - 1)];
-        }
-        else
-        {
-            u16 after = chased(~sideToMove);
-            undo_move(st->move, st->capturedPiece);
-            st = &stateInfos[(stateIdx - i - 1) & (MAX_HIST - 1)];
-            // Take the exact diff to detect the chase
-            chase[sideToMove] &= after & ~chased(sideToMove);
-        }
-    }
-
-    return bool(chase[us]) ^ bool(chase[them]) ? chase[us] ? mated_in(ply) : mate_in(ply)
-                                               : VALUE_DRAW;
-}
-
-
 // Tests whether the position may end the game by rule 60, insufficient material, draw repetition,
 // perpetual check repetition or perpetual chase repetition that allows a player to claim a game result.
 bool Position::rule_judge(Value& result, int ply) {
@@ -1288,7 +1146,6 @@ bool Position::rule_judge(Value& result, int ply) {
 
     if (st->repWindow >= 4 && filter[st->key] >= 1)
     {
-        int  cnt       = 0;
         bool checkThem = st->checkersBB && previous(2).checkersBB;
         bool checkUs   = previous(1).checkersBB && previous(3).checkersBB;
 
@@ -1297,10 +1154,8 @@ bool Position::rule_judge(Value& result, int ply) {
             const StateInfo* stp = &previous(i);
             checkThem &= bool(stp->checkersBB);
 
-            // Return a score if a position repeats once earlier but strictly
-            // after the root, or repeats twice before or at the root.
-            if (stp->key == st->key && stp->piecePlacement == st->piecePlacement
-                && (++cnt == 2 || ply > i))
+            // SkyRule judges the first completed cycle, including moves before the root.
+            if (stp->key == st->key && stp->piecePlacement == st->piecePlacement)
             {
                 if (!checkThem && !checkUs)
                 {
@@ -1308,8 +1163,7 @@ bool Position::rule_judge(Value& result, int ply) {
                     std::byte saved[offsetof(Position, filter)];
                     std::memcpy(saved, (const void*) this, sizeof(saved));
 
-                    // Chasing detection
-                    result = detect_chases(i, ply);
+                    result = detect_sky_cycle(i, ply);
 
                     std::memcpy((void*) this, saved, sizeof(saved));
                     st = &stateInfos[stateIdx];
@@ -1318,27 +1172,7 @@ bool Position::rule_judge(Value& result, int ply) {
                     // Checking detection
                     result = !checkUs ? mate_in(ply) : !checkThem ? mated_in(ply) : VALUE_DRAW;
 
-                // 3 folds and 2 fold draws can be judged immediately
-                if (result == VALUE_DRAW || cnt == 2)
-                    return true;
-
-                // 2 fold mates need further investigations
-                if (filter[st->key] <= 1)
-                {
-                    // Not exceeding rule 60 and have the same previous step
-                    if (st->rule60 < 120 && previous(1).key == previous(i + 1).key
-                        && previous(1).piecePlacement == previous(i + 1).piecePlacement)
-                    {
-                        // Even if we entering this loop again, it will not lead to a 3 fold repetition
-                        int j = 2;
-                        while (j < i && filter[previous(j).key] <= 1)
-                            ++j;
-                        if (j == i)
-                            return true;
-                    }
-                    // We know there can't be another fold
-                    break;
-                }
+                return true;
             }
 
             if (i + 1 <= st->repWindow)

@@ -733,19 +733,6 @@ Value Search::Worker::search(
         Value result = VALUE_NONE;
         if (pos.rule_judge(result, ss->ply))
             return result == VALUE_DRAW ? value_draw(nodes) : result;
-        if (result != VALUE_NONE)
-        {
-            assert(result != VALUE_DRAW);
-
-            // 2 fold result is mate for us, the only chance for the opponent is to get a draw
-            // We can guarantee to get at least a draw score during searching for that line
-            if (result > VALUE_DRAW)
-                alpha = std::max(alpha, VALUE_DRAW - 1);
-            // 2 fold result is mated for us, the only chance for us is to get a draw
-            // We can guarantee to get no more than a draw score during searching for that line
-            else
-                beta = std::min(beta, VALUE_DRAW + 1);
-        }
 
         if (threads.stop.load(std::memory_order_relaxed) || ss->ply >= MAX_PLY)
             return (ss->ply >= MAX_PLY && !ss->inCheck) ? evaluate(pos) : value_draw(nodes);
@@ -1608,22 +1595,6 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
     Value result = VALUE_NONE;
     if (pos.rule_judge(result, ss->ply))
         return result;
-    if (result != VALUE_NONE)
-    {
-        assert(result != VALUE_DRAW);
-
-        // 2 fold result is mate for us, the only chance for the opponent is to get a draw
-        // We can guarantee to get at least a draw score during searching for that line
-        if (result > VALUE_DRAW)
-            alpha = std::max(alpha, VALUE_DRAW);
-        // 2 fold result is mated for us, the only chance for us is to get a draw
-        // We can guarantee to get no more than a draw score during searching for that line
-        else
-            beta = std::min(beta, VALUE_DRAW);
-
-        if (alpha >= beta)
-            return alpha;
-    }
 
     if (ss->ply >= MAX_PLY)
         return !ss->inCheck ? evaluate(pos) : VALUE_DRAW;

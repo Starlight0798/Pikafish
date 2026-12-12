@@ -32,6 +32,7 @@
 #include "bitboard.h"
 #include "misc.h"
 #include "nnue/features/k6h4.h"
+#include "skyrule.h"
 #include "types.h"
 
 namespace Stockfish {
@@ -150,7 +151,6 @@ class Position {
     int   game_ply() const;
     bool  rule_judge(Value& result, int ply = 0);
     int   rule60_count() const;
-    u16   chased(Color c);
     Value major_material(Color c) const;
     Value major_material() const;
     int   rep_window() const;
@@ -178,8 +178,9 @@ class Position {
 
     Piece do_move(Move m, int& id);
     void  undo_move(Move m, Piece captured, int id = 0);
-    Value detect_chases(int d, int ply = 0);
-    bool  chase_legal(Move m) const;
+    bool        sky_chase_legal(Move m, Bitboard existingCheckers) const;
+    SkyChaseMap sky_chased(Color c);
+    Value       detect_sky_cycle(int d, int ply);
     template<bool AfterMove = false>
     Key adjust_key60(Key k) const;
 

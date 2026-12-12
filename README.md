@@ -20,7 +20,6 @@
 
   [![Build][build-badge]][build-link]
   [![License][license-badge]][license-link]
-  [![RuleBook][rulebook-badge]][rulebook-link]
   <br>
   [![Release][release-badge]][release-link]
   [![Commits][commits-badge]][commits-link]
@@ -107,14 +106,22 @@ Detailed compilation instructions for all platforms can be found in our
 [documentation][wiki-compile-link]. Our wiki also has information about
 the [UCI commands][wiki-uci-link] supported by Pikafish.
 
+### SkyRule repetition handling
+
+All builds on this branch use SkyRule for repetition. The engine judges the
+first completed cycle automatically. Supply move history with
+`position startpos moves ...` or `position fen <initial FEN> moves ...` so the
+search can recognize cycles that began before the current turn. A standalone
+FEN omits that history.
+
 ### Apple M4 match build
 
 From the root of a Git checkout on Apple Silicon, run `./scripts/build-m4.sh`.
 This uses Clang and the existing Apple Silicon profile-guided build, with UCI
 defaults of 4 threads and a 256 MiB hash table. A GUI can override both options.
-Standard builds retain their original defaults.
+Standard builds default to one thread and a 16 MiB hash table.
 
-The script places `pikafish` and `pikafish.nnue` together in `src/pikafish-m4/`.
+The script places `pikafish` and `pikafish.nnue` together in `src/pikafish-m4-sky/`.
 It downloads the official network on the first build and checks its SHA-256
 before each build. For offline builds, put the matching network in that output
 directory first. The build leaves `src/pikafish.nnue` untouched.
@@ -163,8 +170,6 @@ project][px0-data-link], which is made available under the [Open Database Licens
 [readme-link]:			https://github.com/official-pikafish/Pikafish/blob/master/README.md
 [release-badge]:			https://img.shields.io/github/v/release/official-pikafish/Pikafish?style=for-the-badge&label=official%20release
 [release-link]:			https://github.com/official-pikafish/Pikafish/releases/latest
-[rulebook-badge]:		https://img.shields.io/badge/computer%20rule-20B2AA?style=for-the-badge&logo=mdbook
-[rulebook-link]:			https://pikafish.org/rule.html
 [src-link]:				https://github.com/official-pikafish/Pikafish/tree/master/src
 [stockfish-link]:			https://github.com/official-stockfish/Stockfish
 [uci-link]:				https://backscattering.de/chess/uci/

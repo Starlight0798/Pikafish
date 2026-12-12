@@ -2,7 +2,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-output=src/pikafish-m4
+output=src/pikafish-m4-sky
 network=pikafish.nnue
 sha256=071aefc0730e124876a97609a4a75624d62fa5d3155858c9646a1a8272e9e458
 
