@@ -107,6 +107,18 @@ Detailed compilation instructions for all platforms can be found in our
 [documentation][wiki-compile-link]. Our wiki also has information about
 the [UCI commands][wiki-uci-link] supported by Pikafish.
 
+### Apple M4 match build
+
+From the root of a Git checkout on Apple Silicon, run `./scripts/build-m4.sh`.
+This uses Clang and the existing Apple Silicon profile-guided build, with UCI
+defaults of 4 threads and a 256 MiB hash table. A GUI can override both options.
+Standard builds retain their original defaults.
+
+The script places `pikafish` and `pikafish.nnue` together in `src/pikafish-m4/`.
+It downloads the official network on the first build and checks its SHA-256
+before each build. For offline builds, put the matching network in that output
+directory first. The build leaves `src/pikafish.nnue` untouched.
+
 ## Terms of use
 
 ### GNU General Public License version 3

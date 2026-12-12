@@ -47,6 +47,14 @@ namespace NN = Eval::NNUE;
 
 int MaxThreads = std::max(1024, 4 * int(get_hardware_concurrency()));
 
+#ifdef PIKAFISH_M4
+constexpr int DefaultThreads = 4;
+constexpr int DefaultHashMB  = 256;
+#else
+constexpr int DefaultThreads = 1;
+constexpr int DefaultHashMB  = 16;
+#endif
+
 // The default configuration will attempt to group L3 domains up to 32 threads.
 // This size was found to be a good balance between the Elo gain of increased
 // history sharing and the speed loss from more cross-cache accesses (see
@@ -77,13 +85,13 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
       }));
 
     options.add(  //
-      "Threads", Option(1, 1, MaxThreads, [this](const Option&) {
+      "Threads", Option(DefaultThreads, 1, MaxThreads, [this](const Option&) {
           resize_threads();
           return thread_allocation_information_as_string();
       }));
 
     options.add(  //
-      "Hash", Option(16, 1, MaxHashMB, [this](const Option& o) {
+      "Hash", Option(DefaultHashMB, 1, MaxHashMB, [this](const Option& o) {
           set_tt_size(o);
           return std::nullopt;
       }));
