@@ -309,6 +309,15 @@ void ThreadPool::start_thinking(Position& pos, Search::LimitsType limits) {
         for (const auto& m : MoveList<ALL>(pos))
             rootMoves.emplace_back(m);
 
+    // Apply the guard after parsing searchmoves, before any worker (or an
+    // immediate stop) can select a root move. Do not repopulate a filtered list.
+    if (pos.sky_chase_limit())
+        rootMoves.erase(std::remove_if(rootMoves.begin(), rootMoves.end(),
+                                       [&](const Search::RootMove& rm) {
+                                           return pos.sky_continues_chase(rm.pv[0]);
+                                       }),
+                        rootMoves.end());
+
     for (auto&& th : threads)
     {
         th->run_custom_job([&]() {

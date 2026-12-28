@@ -10,6 +10,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
+#include <cstring>
+
+#include "movegen.h"
 
 namespace Stockfish {
 
@@ -97,6 +101,94 @@ SkyChaseMap Position::sky_chased(Color c) {
     return chase;
 }
 
+void Position::sky_init_ids() {
+    int ids[COLOR_NB] = {};
+    for (Color c : {WHITE, BLACK})
+    {
+        Bitboard occupied = pieces(c);
+        while (occupied)
+            idBoard[pop_lsb(occupied)] = ids[c]++;
+    }
+}
+
+// Match-play guard, distinct from adjudicating a completed repetition. Count
+// ordinary chases even if the attacker or target changes. A capture or null
+// move bounds repWindow; a check breaks the streak. A reply to check that
+// also chases preserves the streak without adding to it.
+bool Position::sky_must_change() {
+    using Chase = StateInfo::Chase;
+    // This is a conservative move-selection policy, not a new mate rule.
+    // Require a deviation only if one exists on the actual board, before
+    // applying any UCI searchmoves restriction.
+    const auto canChange = [this] {
+        for (Move m : MoveList<ALL>(*this))
+            if (!sky_continues_chase(m))
+                return true;
+        return false;
+    };
+    const auto previous = [this](int d) -> StateInfo& {
+        return stateInfos[(stateIdx - d) & (MAX_HIST - 1)];
+    };
+
+    // Reuse classifications across sibling nodes. Never store piece IDs:
+    // these are local to a single backwards walk.
+    const int window = st->repWindow;
+    bool known = true;
+    for (int d = 1; d < 2 * SkyChaseLimit; d += 2)
+    {
+        const auto chase = previous(d).chase;
+        if (chase == Chase::No)
+            return false;
+        known &= chase == Chase::Yes && !previous(d + 1).checkersBB;
+    }
+    if (known)
+        return canChange();
+
+    // As in rule_judge(), rewind only the board, not the history ring or
+    // bloom filter. Learn the newest unknown move first for early exits.
+    std::byte saved[offsetof(Position, filter)];
+    std::memcpy(saved, (const void*) this, sizeof(saved));
+    sky_init_ids();
+    const Color us = sideToMove;
+    int count = 0;
+    for (int d = 1; d < window; d += 2)
+    {
+        undo_move(st->move, NO_PIECE);
+        st = &previous(d);
+        auto& chase = st->chase;
+        if (chase == Chase::No)
+            break;
+        SkyChaseMap after;
+        if (chase == Chase::Unknown)
+            after = sky_chased(us);
+        undo_move(st->move, NO_PIECE);
+        st = &previous(d + 1);
+        if (chase == Chase::Unknown)
+            chase = after.exact_diff(sky_chased(us)).victims() ? Chase::Yes : Chase::No;
+        if (chase == Chase::No || (!checkers() && ++count == SkyChaseLimit))
+            break;
+    }
+    std::memcpy((void*) this, saved, sizeof(saved));
+    st = &stateInfos[stateIdx];
+    return count == SkyChaseLimit && canChange();
+}
+
+// Called only at the limit, with a legal candidate. Always allow captures,
+// checks and immediate wins (including stalemate).
+bool Position::sky_continues_chase(Move m) {
+    if (capture(m) || gives_check(m))
+        return false;
+
+    sky_init_ids();
+    const Color us = sideToMove;
+    const auto before = sky_chased(us);
+    idBoard[m.to_sq()] = idBoard[m.from_sq()];
+    do_move(m);
+    const bool forbidden = sky_chased(us).exact_diff(before).victims() && MoveList<ALL>(*this).size();
+    undo_move(m);
+    return forbidden;
+}
+
 // Walk backwards on the worker's board. rule_judge restores the board and
 // state pointer afterwards. The history ring stays read-only.
 Value Position::detect_sky_cycle(int d, int ply) {
@@ -107,10 +199,7 @@ Value Position::detect_sky_cycle(int d, int ply) {
     constexpr int HistoryLimit = 128;
     constexpr int MultiChaserMoves = 6;
     const int deepSize = std::min<int>(st->repWindow, HistoryLimit);
-    int ids[COLOR_NB] = {};
-    for (Square s = SQ_A0; s <= SQ_I9; ++s)
-        if (board[s] != NO_PIECE)
-            idBoard[s] = ids[color_of(board[s])]++;
+    sky_init_ids();
 
     std::array<SkyMoveInfo, MAX_HIST> info;
     int collected = 0;

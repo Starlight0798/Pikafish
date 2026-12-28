@@ -114,6 +114,16 @@ first completed cycle automatically. Supply move history with
 search can recognize cycles that began before the current turn. A standalone
 FEN omits that history.
 
+Separately, the engine avoids a seventh consecutive ordinary chase when
+another move is available, even across different attackers or targets and
+without a repeated position. This is a precaution based on observed games,
+not an assertion about the server's rules. A capture by either side resets
+both streaks. A check or idle move interrupts the mover's streak; a chase
+while answering check preserves it without incrementing it. Checks, captures
+and immediate wins are not filtered. This policy also applies to `searchmoves`:
+if the request contains only excluded moves, the engine returns `bestmove (none)`.
+Run `python3 tests/sky_chase.py src/pikafish-m4-sky/pikafish` to test it.
+
 ### Apple M4 match build
 
 From the root of a Git checkout on Apple Silicon, run `./scripts/build-m4.sh`.

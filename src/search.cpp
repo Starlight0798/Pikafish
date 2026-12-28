@@ -57,6 +57,11 @@ namespace {
 
 constexpr u64 NODES_LIMIT_OUTPUT = 10'000'000;
 
+// The same board has a different move set at the chase limit.
+Key search_key(const Position& pos, bool chaseLimit) {
+    return pos.key() ^ (chaseLimit ? make_key(0x534B59) : 0);
+}
+
 constexpr int SEARCHEDLIST_CAPACITY = 32;
 using SearchedList                  = ValueList<Move, SEARCHEDLIST_CAPACITY>;
 
@@ -199,7 +204,9 @@ void Search::Worker::start_searching() {
 
     if (rootMoves.empty())
     {
-        main_manager()->updates.onUpdateNoMoves({0, {-VALUE_MATE, rootPos}});
+        // An empty searchmoves intersection is not a board mate.
+        if (limits.searchmoves.empty() || !MoveList<ALL>(rootPos).size())
+            main_manager()->updates.onUpdateNoMoves({0, {-VALUE_MATE, rootPos}});
         // Wait for "stop" or "ponderhit" in ponder and infinite mode (see below)
         while (!threads.stop && (main_manager()->ponder || limits.infinite))
         {}
@@ -761,8 +768,9 @@ Value Search::Worker::search(
     const auto correctionValue = correction_value(*this, pos, ss);
 
     // Step 4. Transposition table lookup
+    const bool chaseLimit          = pos.sky_chase_limit();
     excludedMove                   = ss->excludedMove;
-    posKey                         = pos.key();
+    posKey                         = search_key(pos, chaseLimit);
     auto [ttHit, ttData, ttWriter] = tt.probe(posKey);
 
     ss->ttHit    = ttHit;
@@ -847,7 +855,7 @@ Value Search::Worker::search(
                     && !is_decisive(ttData.value))
                 {
                     pos.do_move(ttData.move);
-                    Key nextPosKey                             = pos.key();
+                    Key nextPosKey = search_key(pos, pos.sky_chase_limit());
                     auto [ttHitNext, ttDataNext, ttWriterNext] = tt.probe(nextPosKey);
                     pos.undo_move(ttData.move);
 
@@ -1035,7 +1043,7 @@ moves_loop:  // When in check, search starts here
     {
         assert(move.is_ok());
 
-        if (move == excludedMove)
+        if (move == excludedMove || (!rootNode && chaseLimit && pos.sky_continues_chase(move)))
             continue;
 
         // At root obey the "searchmoves" option and skip moves not listed in Root Move List.
@@ -1602,7 +1610,8 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
     assert(0 <= ss->ply && ss->ply < MAX_PLY);
 
     // Step 3. Transposition table lookup
-    posKey                         = pos.key();
+    const bool chaseLimit          = pos.sky_chase_limit();
+    posKey                         = search_key(pos, chaseLimit);
     auto [ttHit, ttData, ttWriter] = tt.probe(posKey);
 
     ss->ttHit    = ttHit;
@@ -1679,6 +1688,10 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
     while ((move = mp.next_move()) != Move::none())
     {
         assert(move.is_ok());
+
+        // The TT move may be quiet even in quiescence search.
+        if (chaseLimit && pos.sky_continues_chase(move))
+            continue;
 
         givesCheck = pos.gives_check(move);
         capture    = pos.capture(move);
@@ -2029,8 +2042,10 @@ bool RootMove::extract_ponder_from_tt(const TranspositionTable& tt, Position& po
     Value _;
     if (!pos.rule_judge(_, 1))
     {
-        auto [ttHit, ttData, ttWriter] = tt.probe(pos.key());
-        if (ttHit && ttData.move && pos.legal(ttData.move))
+        const bool chaseLimit = pos.sky_chase_limit();
+        auto [ttHit, ttData, ttWriter] = tt.probe(search_key(pos, chaseLimit));
+        if (ttHit && ttData.move && pos.legal(ttData.move)
+            && !(chaseLimit && pos.sky_continues_chase(ttData.move)))
             pv.push_back(ttData.move);
     }
 

@@ -586,7 +586,8 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
     // Copy some fields of the old state to our new StateInfo object except the
     // ones which are going to be recalculated from scratch anyway
     std::memcpy(st, previousSt, offsetof(StateInfo, key));
-    st->move = m;
+    st->move  = m;
+    st->chase = givesCheck || capture(m) ? StateInfo::Chase::No : StateInfo::Chase::Unknown;
 
     Key k = previousSt->key ^ Zobrist::side;
 
