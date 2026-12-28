@@ -38,33 +38,54 @@ class FullThreats {
 
     // Maximum number of simultaneously active features.
     static constexpr IndexType MaxActiveDimensions = 64;
-    using IndexList                                = ValueList<u16, MaxActiveDimensions>;
     using DiffType                                 = DirtyThreats;
+
+    // clang-format off
+    static constexpr bool ValidPairs[PIECE_NB][PIECE_NB] = {
+      //    R   A   C   P   N   B   K   _   r   a   c   p   n   b   k
+      { 0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0}, // _
+      { 0,  1,  1,  1,  1,  1,  1,  1,  0,  1,  1,  1,  1,  1,  1,  0}, // R
+      { 0,  1,  1,  1,  0,  1,  0,  0,  0,  1,  0,  1,  1,  1,  0,  0}, // A
+      { 0,  1,  1,  1,  1,  1,  1,  1,  0,  1,  1,  1,  1,  1,  1,  0}, // C
+      { 0,  0,  0,  1,  1,  1,  1,  0,  0,  0,  1,  1,  1,  1,  1,  0}, // P
+      { 0,  1,  1,  1,  1,  1,  1,  1,  0,  1,  1,  1,  1,  1,  1,  0}, // N
+      { 0,  1,  0,  1,  1,  1,  1,  1,  0,  1,  0,  1,  1,  1,  0,  0}, // B
+      { 0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0}, // K
+      { 0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0}, // _
+      { 0,  1,  1,  1,  1,  1,  1,  0,  0,  1,  1,  1,  1,  1,  1,  1}, // r
+      { 0,  1,  0,  1,  1,  1,  0,  0,  0,  1,  1,  1,  0,  1,  0,  1}, // a
+      { 0,  1,  1,  1,  1,  1,  1,  0,  0,  1,  1,  1,  1,  1,  1,  1}, // c
+      { 0,  0,  1,  1,  1,  1,  1,  0,  0,  0,  0,  1,  1,  1,  1,  0}, // p
+      { 0,  1,  1,  1,  1,  1,  1,  0,  0,  1,  1,  1,  1,  1,  1,  1}, // n
+      { 0,  1,  0,  1,  1,  1,  0,  0,  0,  1,  0,  1,  1,  1,  1,  1}, // b
+      { 0,  0,  0,  1,  1,  1,  0,  0,  0,  0,  1,  1,  0,  1,  1,  0}, // k
+    };
+    // clang-format on
 
     static IndexType
     make_index(Color perspective, Piece attkr, Square from, Square to, Piece attkd, bool mirror);
 
-    // Get a list of indices for active features
-    static void append_active_indices(Color perspective, const Position& pos, IndexList& active);
+    // List the rows of all active features, as rows to add
+    static void list_active_rows(Color                   perspective,
+                                 const Position&         pos,
+                                 const ThreatWeightType* weights,
+                                 RowLists&               lists);
 
-    // Get a list of indices for recently changed features
-    static void append_changed_indices(Color                   perspective,
-                                       bool                    mirror,
+    // List the rows of recently changed features, for one perspective or for both. The other way
+    // round if the last move is taken back.
+    static void list_changed_rows(Color                   perspective,
+                                  bool                    mirror,
+                                  const DiffType&         diff,
+                                  const ThreatWeightType* weights,
+                                  RowLists&               lists,
+                                  bool                    takeBack);
+
+    static void list_changed_rows_both(bool                    white_mirror,
+                                       bool                    black_mirror,
                                        const DiffType&         diff,
-                                       IndexList&              removed,
-                                       IndexList&              added,
-                                       const ThreatWeightType* prefetchBase   = nullptr,
-                                       IndexType               prefetchStride = 0);
-
-    static void append_changed_indices_both(bool                    white_mirror,
-                                            bool                    black_mirror,
-                                            const DiffType&         diff,
-                                            IndexList&              white_removed,
-                                            IndexList&              white_added,
-                                            IndexList&              black_removed,
-                                            IndexList&              black_added,
-                                            const ThreatWeightType* prefetchBase   = nullptr,
-                                            IndexType               prefetchStride = 0);
+                                       const ThreatWeightType* weights,
+                                       RowLists&               white_lists,
+                                       RowLists&               black_lists);
 };
 
 }  // namespace Stockfish::Eval::NNUE::Features

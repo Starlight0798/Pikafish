@@ -34,6 +34,7 @@ bool Position::sky_chase_legal(Move m, Bitboard existingCheckers) const {
 }
 
 SkyChaseMap Position::sky_chased(Color c) {
+    ensure_extra_bitboards();
     SkyChaseMap chase;
     Bitboard checkUs = st->checkersBB;
     Bitboard checkThem = checkers_to(sideToMove, king_square(~sideToMove));
