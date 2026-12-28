@@ -25,6 +25,49 @@ CASES = [
     ("2ba5/4ak3/4b4/N7P/4Nc2n/9/P8/4B4/4A4/3AK4 b - - 0 37",
      "i5g6 e5f3 f5f6 f3e5 f6f5 e5c4 f5f6 c4e5 f6f5 e5f3 f5f6 f3e5",
      "f6f5 f6e6 g6f4 g6h4 g6h8", "g6i5"),
+    # The next capture-free move creates mate in one, not an idle move.
+    ("3ak4/3ra4/9/9/5R3/9/9/B8/4K4/6B2 w - - 0 98",
+     "f5i5 e9f9 i5f5 f9e9 f5g5 e9f9 g5f5 f9e9 " * 3,
+     "f5i5 f5g5 f5h5", "f5f4"),
+    # A bishop uncovers the first threat. Counting only the last twelve
+    # rook moves would incorrectly force a deviation five turns too early.
+    ("4ka3/4a4/8b/9/R8/6B1r/9/4B4/9/3AKA3 w - - 0 78",
+     "e2c0 e9d9 a5d5 d9e9 d5c5 e9d9 c5d5 d9e9 d5b5 e9d9 b5d5 d9e9 "
+     "d5a5 e9d9 a5d5 d9e9 d5b5 e9d9 b5d5 d9e9 d5c5 e9d9 c5d5 d9e9 "
+     "d5b5 e9d9 b5d5 d9e9 d5c5 e9d9 c5d5 d9e9 d5c5 e9d9 c5d5 d9e9",
+     "d5a5 d5b5 d5c5", "d5d4"),
+    ("1nbak1b2/4a4/5r3/p1p3p1N/7R1/4p4/P1P3P1c/8C/9/2BAKAB2 w - - 3 20",
+     "h5h3 i3i5 i6h8 f7g7 h3h5 i5i3 h8i6 g7f7 h5h3 i3i5 i6h8 f7g7",
+     "h3h5", "h3h2"),
+    ("3ak4/4a4/9/p3R3p/9/1p7/PC2c4/5A2B/4K4/3A3r1 w - - 4 42",
+     "b3c3 b4c4 c3b3 c4b4 b3c3 h0h1 e1e0 b4c4 c3b3 h1h0 e0e1 c4b4",
+     "b3c3", "e6e7"),
+    ("2bak4/1c7/b2a5/1CN3P1P/9/9/2n6/3A1A3/9/3K5 b - - 46 85",
+     "c3b1 d0d1 b1c3 d1d0 " * 3, "c3b1 c3e2", "b8b7"),
+    # Server-rejected seventh checks (32761ab4, efee98f1, 8f1a9218).
+    # Moving the rook can give a discovered cannon check or a double check.
+    ("C3k1b2/4a4/4ba3/1R6p/2pn5/9/2r2n2P/4BN3/4A4/3AK1B2 w - - 0 57",
+     "b6b9 e8d9 b9b7 d9e8 b7b9 e8d9 b9b7 d9e8 b7b9 e8d9 b9b7 d9e8",
+     "b7b9", "a9a8"),
+    ("3akab2/9/1Rn1b2cn/C3p3p/9/9/P3P3P/3C2r2/9/2BAKAB2 w - - 0 20",
+     "a6a9 d9e8 b7b9 e8d9 b9b7 d9e8 b7b9 e8d9 b9b7 d9e8 b7b9 e8d9",
+     "b9b7 b9b8 b9b0", "b9c9"),
+    ("2b1ka3/4a4/4b4/3N3R1/9/1cr3P1P/9/4C4/9/3AKAB2 b - - 0 85",
+     "b4b0 d0e1 c4c0 e1d0 c0c6 d0e1 c6c0 e1d0 c0c5 d0e1 c5c0 e1d0",
+     "c0c7 c0c1 c0c6", "c0d0"),  # capture
+    # 64c5e2cf: the rook checked on the last six, not the first.
+    ("2b1k4/4a4/4b4/R7N/2c6/P8/6r1P/4B4/9/4K4 b - - 0 73",
+     "c5e5 e2c4 g3e3 e0d0 e3d3 d0e0 d3e3 e0d0 e3d3 d0e0 d3e3 e0d0 e3d3 d0e0",
+     "d3e3 d3d0", "e9d9"),
+    # Legal seventh checks by a different piece after double or single checks.
+    ("5a3/1C1ka4/b3c4/1NR6/2b5p/9/3r4P/B3BA3/5K3/9 w - - 0 79",
+     "c6c8 d8d9 c8c9 d9d8 c9c8 d8d9 c8c9 d9d8 c9c8 d8d9 c8c9 d9d8",
+     "c9c8 c9d9", "b6c8"),
+    ("1R4b2/3ka4/4b1n2/8p/p1p6/4C4/P1r5c/3C5/4A4/2B1KAB2 w - - 0 27",
+     "b9b8 d8d9 b8b9 d9d8 " * 3, "b9b8 b9d9", "e4d4"),
+    # Actual alternating knight and cannon checks are still allowed through 12.
+    ("2bak4/4a4/4b4/5N3/P8/2P5P/3p2n2/4BCn2/9/4K1B2 w - - 0 103",
+     "f6g8 e9f9 g8f6 f9e9 " * 6, "f6g8", "f6h7"),
 ]
 
 
@@ -47,12 +90,15 @@ def run(engine):
 
         try:
             send("uci")
+            assert wait_for("option name Repetition Rule ") == (
+                "option name Repetition Rule type combo default SkyRule var SkyRule")
             wait_for("uciok")
+            send("setoption name Repetition Rule value SkyRule")
             send("setoption name Threads value 1")
             send("isready")
             wait_for("readyok")
             for fen, history, risky, safe in CASES:
-                prefix, sixth, _ = history.rsplit(" ", 2)
+                prefix, sixth, _ = history.strip().rsplit(" ", 2)
                 assert best(fen, prefix, sixth) == sixth, history
                 assert best(fen, history, risky) == "(none)", history
                 assert best(fen, history, risky + " " + safe) == safe, history
@@ -72,9 +118,11 @@ def run(engine):
             assert best(fen, prefix + " g9g8 i8i9") == "g8g9"
             assert best(fen, prefix + " g9g8 i8i9 g8g9 i9i8", "g9g8") == "(none)"
 
-            # A long check/idle cycle must not be treated as continuous chasing.
+            # d5c5 threatens c5c9 mate: exactly twelve single-mover forcing moves.
             fen = "4ka3/4a4/8b/9/3R5/6B1r/9/9/9/2BAKA3 w - - 4 80"
-            assert best(fen, ("d5c5 e9d9 c5d5 d9e9 " * 8).strip(), "d5c5") == "d5c5"
+            cycle = "d5c5 e9d9 c5d5 d9e9 "
+            assert best(fen, cycle * 5, "d5c5") == "d5c5"
+            assert best(fen, cycle * 6, "d5c5") == "(none)"
 
             send("setoption name Threads value 4")
             send("isready")

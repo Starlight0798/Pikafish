@@ -37,12 +37,23 @@ struct SkyChaseMap {
     }
 };
 
-// Per-call annotations only: never stored in the shared StateInfo history.
-struct SkyMoveInfo {
-    u16       victims = 0;
-    u16       checkers = 0;
-    u16       chasers = 0;
-    PieceType movedType = NO_PIECE_TYPE;
+// The trial notice (2026-12-25) orders check > mate threat > chase.
+// An evading chase is marked, but does not advance the streak.
+enum class SkyMove : u8 { Unknown, Idle, Check, Kill, Chase, EvadingChase };
+
+// Low bits select the rule. For a piece-specific check ban, the upper
+// bits identify checkers by current square order (also part of the TT key).
+enum SkyLimit : u32 {
+    SkyNone = 0, SkyCheck = 1, SkyKill = 2, SkyChase = 4,
+    SkyMixed = SkyCheck | SkyKill | SkyChase, SkyDraw = 8, SkyUnknown = 16
+};
+
+constexpr int SkyCheckerShift = 8;
+
+struct SkyStreak {
+    SkyLimit pure = SkyNone;
+    bool mixed = false;
+    bool sixChecks = false;
 };
 
 }  // namespace Stockfish

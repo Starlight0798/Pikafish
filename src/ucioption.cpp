@@ -162,9 +162,11 @@ Option& Option::operator=(const std::string& v) {
         OptionsMap         comboMap;  // To have case insensitive compare
         std::string        token;
         std::istringstream ss(defaultValue);
+        // The declared default is normally also one of the `var` values.
         while (ss >> token)
-            comboMap.add(token, Option());
-        if (!comboMap.count(v) || v == "var")
+            if (token != "var" && !comboMap.count(token))
+                comboMap.add(token, Option());
+        if (!comboMap.count(v))
             return *this;
     }
 

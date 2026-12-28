@@ -72,8 +72,8 @@ namespace {
 constexpr u64 NODES_LIMIT_OUTPUT = 10'000'000;
 
 // The same board has a different move set at the chase limit.
-Key search_key(const Position& pos, bool chaseLimit) {
-    return pos.key() ^ (chaseLimit ? make_key(0x534B59) : 0);
+Key search_key(const Position& pos, SkyLimit limit) {
+    return pos.key() ^ (limit ? make_key(0x534B59 + limit) : 0);
 }
 
 constexpr int SEARCHEDLIST_CAPACITY = 32;
@@ -266,6 +266,18 @@ void Search::Worker::start_searching() {
                             main_manager()->originalTimeAdjust);
     tt.new_search();
     main_manager()->updates.onStart();
+
+    // A trial-rule draw can be reached without repeating the board. Report
+    // its score, but still supply a legal move if the host requests one
+    // (not all rooms terminate the game under the same rule revision).
+    if (rootPos.sky_limit() == SkyDraw && !rootMoves.empty())
+    {
+        main_manager()->updates.onUpdateNoMoves({0, {VALUE_DRAW, rootPos}});
+        while (!threads.stop && (main_manager()->ponder || limits.infinite))
+        {}
+        main_manager()->updates.onBestmove(UCIEngine::move(rootMoves.front().pv[0]), "");
+        return;
+    }
 
     if (rootMoves.empty())
     {
@@ -782,8 +794,8 @@ Value Search::Worker::search(
     const auto correctionValue = correction_value(*this, pos, ss);
 
     // Step 4. Transposition table lookup
-    const bool chaseLimit          = pos.sky_chase_limit();
-    const Key posKey               = search_key(pos, chaseLimit);
+    const auto skyLimit            = pos.sky_limit();
+    const Key posKey               = search_key(pos, skyLimit);
     auto [ttHit, ttData, ttWriter] = tt.probe(posKey);
 
     assert(ttHit || (ttData.move == Move::none() && ttData.value == VALUE_NONE));
@@ -878,7 +890,7 @@ Value Search::Worker::search(
                     && !is_decisive(ttData.value))
                 {
                     pos.do_move(ttData.move);
-                    Key nextPosKey = search_key(pos, pos.sky_chase_limit());
+                    Key nextPosKey = search_key(pos, pos.sky_limit());
                     auto [ttHitNext, ttDataNext, ttWriterNext] = tt.probe(nextPosKey);
                     pos.undo_move(ttData.move);
 
@@ -1066,7 +1078,7 @@ moves_loop:  // When in check, search starts here
     {
         assert(move.is_ok());
 
-        if (move == excludedMove || (!rootNode && chaseLimit && pos.sky_continues_chase(move)))
+        if (move == excludedMove || (!rootNode && skyLimit && pos.sky_forbidden(move, skyLimit)))
             continue;
 
         // At root obey the "searchmoves" option and skip moves not listed in Root Move List.
@@ -1586,8 +1598,8 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
     assert(0 <= ss->ply && ss->ply < MAX_PLY);
 
     // Step 3. Transposition table lookup
-    const bool chaseLimit          = pos.sky_chase_limit();
-    const Key posKey               = search_key(pos, chaseLimit);
+    const auto skyLimit            = pos.sky_limit();
+    const Key posKey               = search_key(pos, skyLimit);
     auto [ttHit, ttData, ttWriter] = tt.probe(posKey);
 
     assert(ttHit || (ttData.move == Move::none() && ttData.value == VALUE_NONE));
@@ -1652,7 +1664,7 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
         assert(move.is_ok());
 
         // The TT move may be quiet even in quiescence search.
-        if (chaseLimit && pos.sky_continues_chase(move))
+        if (skyLimit && pos.sky_forbidden(move, skyLimit))
             continue;
 
         const bool givesCheck = pos.gives_check(move);
@@ -2058,10 +2070,10 @@ bool RootMove::extract_ponder_from_tt(const TranspositionTable& tt, Position& po
     Value _;
     if (!pos.rule_judge(_, 1))
     {
-        const bool chaseLimit = pos.sky_chase_limit();
-        auto [ttHit, ttData, ttWriter] = tt.probe(search_key(pos, chaseLimit));
+        const auto skyLimit = pos.sky_limit();
+        auto [ttHit, ttData, ttWriter] = tt.probe(search_key(pos, skyLimit));
         if (ttData.move && pos.legal(ttData.move)
-            && !(chaseLimit && pos.sky_continues_chase(ttData.move)))
+            && !(skyLimit && pos.sky_forbidden(ttData.move, skyLimit)))
             pv.push_back(ttData.move);
     }
 

@@ -62,7 +62,8 @@ struct StateInfo {
     Bitboard                      checkSquares[PIECE_TYPE_NB];
     Bitboard                      threats[PIECE_TYPE_NB];
     // Lazy, identity-independent classification of the move into this state.
-    enum class Chase : u8 { Unknown, No, Yes } chase;
+    SkyMove                       skyMove;
+    SkyLimit                      skyLimit;
     Piece                         capturedPiece;
     Move                          move;
     std::array<u8, SQUARE_NB / 2> piecePlacement;
@@ -166,10 +167,14 @@ class Position {
     Value major_material(Color c) const;
     Value major_material() const;
     int   rep_window() const;
-    bool  sky_chase_limit() {
-        return st->repWindow >= 2 * SkyChaseLimit && !checkers() && sky_must_change();
+    SkyLimit sky_limit() {
+        if (st->repWindow < 12)
+            return SkyNone;
+        if (st->skyLimit == SkyUnknown)
+            st->skyLimit = sky_compute_limit();
+        return st->skyLimit;
     }
-    bool  sky_continues_chase(Move m);
+    bool sky_forbidden(Move m, SkyLimit limit);
 
     // Position consistency check, for debugging
     bool                            pos_is_ok() const;
@@ -198,11 +203,13 @@ class Position {
     Piece do_move(Move m, int& id);
     void  undo_move(Move m, Piece captured, int id = 0);
     bool        sky_chase_legal(Move m, Bitboard existingCheckers) const;
-    static constexpr int SkyChaseLimit = 6;
     void        sky_init_ids();
-    bool        sky_must_change();
+    bool        sky_mate_threat();
+    SkyLimit    sky_compute_limit();
+    SkyMove     sky_classify_and_rewind(StateInfo* before);
+    bool        sky_fivefold();
+    SkyStreak   sky_streak(int parity);
     SkyChaseMap sky_chased(Color c);
-    Value       detect_sky_cycle(int d, int ply);
     template<bool AfterMove = false>
     Key adjust_key60(Key k) const;
 

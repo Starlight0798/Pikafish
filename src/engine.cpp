@@ -119,6 +119,8 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
 
     options.add("nodestime", Option(0, 0, 10000));
 
+    options.add("Repetition Rule", Option("SkyRule var SkyRule", "SkyRule"));
+
     options.add("UCI_ShowWDL", Option(false));
 
     options.add(  //

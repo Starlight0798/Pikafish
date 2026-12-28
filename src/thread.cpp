@@ -305,10 +305,10 @@ void ThreadPool::start_thinking(Position& pos, Search::LimitsType limits) {
 
     // Apply the guard after parsing searchmoves, before any worker (or an
     // immediate stop) can select a root move. Do not repopulate a filtered list.
-    if (pos.sky_chase_limit())
+    if (const auto limit = pos.sky_limit(); limit && limit != SkyDraw)
         rootMoves.erase(std::remove_if(rootMoves.begin(), rootMoves.end(),
                                        [&](const Search::RootMove& rm) {
-                                           return pos.sky_continues_chase(rm.pv[0]);
+                                           return pos.sky_forbidden(rm.pv[0], limit);
                                        }),
                         rootMoves.end());
 

@@ -112,236 +112,247 @@ void Position::sky_init_ids() {
     }
 }
 
-// Match-play guard, distinct from adjudicating a completed repetition. Count
-// ordinary chases even if the attacker or target changes. A capture or null
-// move bounds repWindow; a check breaks the streak. A reply to check that
-// also chases preserves the streak without adding to it.
-bool Position::sky_must_change() {
-    using Chase = StateInfo::Chase;
-    // This is a conservative move-selection policy, not a new mate rule.
-    // Require a deviation only if one exists on the actual board, before
-    // applying any UCI searchmoves restriction.
-    const auto canChange = [this] {
-        for (Move m : MoveList<ALL>(*this))
-            if (!sky_continues_chase(m))
-                return true;
+// Test a pass by the defender, then exactly one legal checking move. Use
+// private scratch states: the board may be rewound, so do_move/null_move
+// would overwrite actual history. Neither NNUE nor search is involved.
+bool Position::sky_mate_threat() {
+    assert(!checkers());
+    const Color attacker = ~sideToMove;
+    if (!pieces(attacker, ROOK, CANNON, KNIGHT, PAWN))
         return false;
-    };
+    StateInfo* original = st;
+    StateInfo pass, reply;
+    st = &pass;
+    sideToMove = attacker;
+    st->checkersBB = 0;
+    set_extra_bitboards();
+    bool mate = false;
+    for (Move m : MoveList<ALL>(*this))
+    {
+        if (!gives_check(m))
+            continue;
+        const Piece taken = piece_on(m.to_sq());
+        if (taken)
+            remove_piece(m.to_sq());
+        move_piece(m.from_sq(), m.to_sq());
+        sideToMove = ~attacker;
+        st = &reply;
+        st->checkersBB = checkers_to(attacker, king_square(sideToMove));
+        set_extra_bitboards();
+        mate = checkers() && !MoveList<EVASIONS>(*this).size();
+        move_piece(m.to_sq(), m.from_sq());
+        if (taken)
+            put_piece(taken, m.to_sq());
+        st = &pass;
+        sideToMove = attacker;
+        if (mate)
+            break;
+    }
+    sideToMove = ~attacker;
+    st = original;
+    return mate;
+}
+
+// Rewind one capture-free ply with stable IDs. The caller saves the board
+// and restores it after the walk; only classifications persist.
+SkyMove Position::sky_classify_and_rewind(StateInfo* before) {
+    const Move m = st->move;
+    SkyMove& kind = st->skyMove;
+    const Color mover = ~sideToMove;
+    if (kind == SkyMove::Unknown && sky_mate_threat())
+        kind = SkyMove::Kill;
+    SkyChaseMap after;
+    if (kind == SkyMove::Unknown)
+        after = sky_chased(mover);
+    undo_move(m, NO_PIECE);
+    st = before;
+    if (kind == SkyMove::Unknown)
+    {
+        if ((checkers() && type_of(moved_piece(m)) == KING)
+            || !after.exact_diff(sky_chased(mover)).victims())
+            kind = SkyMove::Idle;
+        else
+            kind = checkers() ? SkyMove::EvadingChase : SkyMove::Chase;
+    }
+    return kind;
+}
+
+// Only count quiet returns. A forcing move and its response do not count,
+// otherwise a mixed 12/18-move streak can be cut short by a spurious draw.
+bool Position::sky_fivefold() {
+    const int window = st->repWindow;
     const auto previous = [this](int d) -> StateInfo& {
         return stateInfos[(stateIdx - d) & (MAX_HIST - 1)];
     };
+    int matches = 1;
+    for (int i = 4; i <= window && matches < 5; i += 2)
+        if (previous(i).key == st->key && previous(i).piecePlacement == st->piecePlacement)
+            ++matches;
+    if (matches < 5)
+        return false;
 
-    // Reuse classifications across sibling nodes. Never store piece IDs:
-    // these are local to a single backwards walk.
-    const int window = st->repWindow;
-    bool known = true;
-    for (int d = 1; d < 2 * SkyChaseLimit; d += 2)
-    {
-        const auto chase = previous(d).chase;
-        if (chase == Chase::No)
-            return false;
-        known &= chase == Chase::Yes && !previous(d + 1).checkersBB;
-    }
-    if (known)
-        return canChange();
-
-    // As in rule_judge(), rewind only the board, not the history ring or
-    // bloom filter. Learn the newest unknown move first for early exits.
     std::byte saved[offsetof(Position, filter)];
     std::memcpy(saved, (const void*) this, sizeof(saved));
     sky_init_ids();
-    const Color us = sideToMove;
-    int count = 0;
-    for (int d = 1; d < window; d += 2)
+    int quiet = 0;
+    for (int d = 0; d <= window && quiet < 5; d += 2)
     {
-        undo_move(st->move, NO_PIECE);
-        st = &previous(d);
-        auto& chase = st->chase;
-        if (chase == Chase::No)
-            break;
-        SkyChaseMap after;
-        if (chase == Chase::Unknown)
-            after = sky_chased(us);
-        undo_move(st->move, NO_PIECE);
-        st = &previous(d + 1);
-        if (chase == Chase::Unknown)
-            chase = after.exact_diff(sky_chased(us)).victims() ? Chase::Yes : Chase::No;
-        if (chase == Chase::No || (!checkers() && ++count == SkyChaseLimit))
-            break;
+        if (st->key == previous(0).key && st->piecePlacement == previous(0).piecePlacement)
+        {
+            const bool idle = d == window || sky_classify_and_rewind(&previous(d + 1)) == SkyMove::Idle;
+            const bool reply = d + 1 >= window || sky_classify_and_rewind(&previous(d + 2)) == SkyMove::Idle;
+            if (idle && reply)
+                ++quiet;
+            else if (!d)
+                break;
+        }
+        else if (d + 1 < window)
+        {
+            undo_move(st->move, NO_PIECE);
+            st = &previous(d + 1);
+            undo_move(st->move, NO_PIECE);
+            st = &previous(d + 2);
+        }
     }
     std::memcpy((void*) this, saved, sizeof(saved));
-    st = &stateInfos[stateIdx];
-    return count == SkyChaseLimit && canChange();
+    st = &previous(0);
+    return quiet >= 5;
 }
 
-// Called only at the limit, with a legal candidate. Always allow captures,
-// checks and immediate wins (including stalemate).
-bool Position::sky_continues_chase(Move m) {
-    if (capture(m) || gives_check(m))
-        return false;
+// Scan one side's uninterrupted forcing suffix. A capture or a search null
+// move bounds repWindow. IDs are anchored to this position, not past boards.
+// parity 1: side to move; parity 0: the opponent who just moved.
+SkyStreak Position::sky_streak(int parity) {
+    const int window = st->repWindow;
+    const auto previous = [this](int d) -> StateInfo& {
+        return stateInfos[(stateIdx - d) & (MAX_HIST - 1)];
+    };
+    for (int d = parity; d < 12; d += 2)
+        if (previous(d).skyMove == SkyMove::Idle)
+            return {};
 
+    std::byte saved[offsetof(Position, filter)];
+    std::memcpy(saved, (const void*) this, sizeof(saved));
     sky_init_ids();
+    int count = 0, pure = 0;
+    u16 movers = 0, checkersSeen = 0, commonCheckers = 0;
+    SkyMove last = SkyMove::Unknown;
+    SkyStreak streak;
+    for (int d = 0; d < window; ++d)
+    {
+        const Move m = st->move;
+        StateInfo* before = &previous(d + 1);
+        if ((d & 1) != parity)
+        {
+            undo_move(m, NO_PIECE);
+            st = before;
+            continue;
+        }
+        const u16 moved = u16(1u << idBoard[m.to_sq()]);
+        if (st->skyMove == SkyMove::Check && (!count || (pure == count && last == SkyMove::Check)))
+        {
+            // A double check advances both checkers. Intersect just the
+            // newest six, even when an older check came from a third piece.
+            Bitboard checks = st->checkersBB;
+            u16 ids = 0;
+            while (checks)
+                ids |= u16(1u << idBoard[pop_lsb(checks)]);
+            checkersSeen |= ids;
+            if (pure < 6)
+                commonCheckers = pure ? u16(commonCheckers & ids) : ids;
+        }
+        const SkyMove kind = sky_classify_and_rewind(before);
+        if (kind == SkyMove::Idle)
+            break;
+        if (kind == SkyMove::EvadingChase)
+            continue;
+        if (!count)
+            last = kind;
+        if (count == pure && kind == last)
+            ++pure;
+        movers |= moved;
+        ++count;
+        // A second mover earlier in the same uninterrupted streak changes
+        // the cap even if the last twelve moves were by just one piece.
+        if (count >= 18 || (count < 6 && count + (window - d - 1) / 2 < 6))
+            break;
+    }
+    // Trial assumptions: six pure threats; count actual moving pieces for
+    // mixed runs, with the two-piece cap extended to three or more movers.
+    streak.sixChecks = last == SkyMove::Check && pure >= 6;
+    if (streak.sixChecks)
+    {
+        if (pure >= 6 * std::clamp(popcount(Bitboard(checkersSeen)), 2, 3))
+            streak.pure = SkyCheck;  // Entire 12/18-check run has hit its cap.
+        else if (commonCheckers)
+            streak.pure = SkyLimit(SkyCheck | (u32(commonCheckers) << SkyCheckerShift));
+    }
+    if (last == SkyMove::Kill && pure >= 6)
+        streak.pure = SkyKill;
+    if (last == SkyMove::Chase && pure >= 6)
+        streak.pure = SkyChase;
+    streak.mixed = count >= 18 || (count != pure && count >= 12 && !(movers & (movers - 1)));
+    std::memcpy((void*) this, saved, sizeof(saved));
+    st = &stateInfos[stateIdx];
+    return streak;
+}
+
+SkyLimit Position::sky_compute_limit() {
+    const auto streak = sky_streak(1);
+    if (streak.pure || streak.sixChecks)
+    {
+        const auto theirs = sky_streak(0);
+        if ((streak.sixChecks && theirs.sixChecks)
+            || ((streak.pure == SkyKill || streak.pure == SkyChase)
+                && (theirs.pure == SkyKill || theirs.pure == SkyChase)))
+            return SkyDraw;
+    }
+    const auto ours = streak.mixed ? SkyMixed : streak.pure;
+    if (!ours)
+        return SkyNone;
+    // Require a deviation only if the board permits it, before applying
+    // searchmoves restrictions. Never manufacture a loss by filtering.
+    for (Move m : MoveList<ALL>(*this))
+        if (!sky_forbidden(m, ours))
+            return ours;
+    return SkyNone;
+}
+
+bool Position::sky_forbidden(Move m, SkyLimit limit) {
+    if (!limit || limit == SkyDraw || capture(m))
+        return false;
+    const bool check = gives_check(m);
+    if (check ? !(limit & SkyCheck) : !(limit & (SkyKill | SkyChase)))
+        return false;
     const Color us = sideToMove;
-    const auto before = sky_chased(us);
-    idBoard[m.to_sq()] = idBoard[m.from_sq()];
+    const bool evasion = bool(checkers());
+    const u16 limited = u16(limit >> SkyCheckerShift);
+    SkyChaseMap before;
+    if (limited || (!check && !evasion && (limit & SkyChase)))
+    {
+        // Rebuild the same square-order IDs as at entry to sky_streak.
+        // A discovered checker stays in place; a moving one keeps its ID.
+        sky_init_ids();
+        if (!check)
+            before = sky_chased(us);
+        idBoard[m.to_sq()] = idBoard[m.from_sq()];
+    }
     do_move(m);
-    const bool forbidden = sky_chased(us).exact_diff(before).victims() && MoveList<ALL>(*this).size();
+    bool forbidden = check;
+    if (limited)
+    {
+        forbidden = false;
+        Bitboard checks = checkers();
+        while (checks && !forbidden)
+            forbidden = limited & (1u << idBoard[pop_lsb(checks)]);
+    }
+    else if (!check)
+        forbidden = sky_mate_threat() ? bool(limit & SkyKill)
+                  : !evasion && (limit & SkyChase) && sky_chased(us).exact_diff(before).victims();
+    if (forbidden && !MoveList<ALL>(*this).size())
+        forbidden = false;  // Checkmate or stalemate wins immediately.
     undo_move(m);
     return forbidden;
-}
-
-// Walk backwards on the worker's board. rule_judge restores the board and
-// state pointer afterwards. The history ring stays read-only.
-Value Position::detect_sky_cycle(int d, int ply) {
-    assert(d >= 4 && d <= st->repWindow && d % 2 == 0);
-    const Color currentSide = sideToMove;
-    const Color AColor = ~currentSide;
-    const Color BColor = currentSide;
-    constexpr int HistoryLimit = 128;
-    constexpr int MultiChaserMoves = 6;
-    const int deepSize = std::min<int>(st->repWindow, HistoryLimit);
-    sky_init_ids();
-
-    std::array<SkyMoveInfo, MAX_HIST> info;
-    int collected = 0;
-    const auto collect = [&](int depth) {
-        while (collected < depth)
-        {
-            assert(st->move.is_ok() && st->capturedPiece == NO_PIECE);
-            SkyMoveInfo& moveInfo = info[collected];
-            moveInfo.movedType = type_of(piece_on(st->move.to_sq()));
-            const Color mover = ~sideToMove;
-            const bool check = bool(st->checkersBB);
-            SkyChaseMap after;
-            if (check)
-            {
-                moveInfo.victims = 0xFFFF;
-                Bitboard checks = st->checkersBB;
-                while (checks)
-                    moveInfo.checkers |= u16(1u << idBoard[pop_lsb(checks)]);
-            }
-            else
-                after = sky_chased(mover);
-            undo_move(st->move, NO_PIECE);
-            ++collected;
-            st = &stateInfos[(stateIdx - collected) & (MAX_HIST - 1)];
-            if (!check)
-            {
-                SkyChaseMap exact = after.exact_diff(sky_chased(mover));
-                moveInfo.victims = exact.victims();
-                moveInfo.chasers = exact.chasers();
-            }
-        }
-    };
-    collect(d);
-    const auto checked = [](const SkyMoveInfo& x) { return x.checkers != 0; };
-    const auto loss_for = [&](Color offender) {
-        return offender == currentSide ? mated_in(ply) : mate_in(ply);
-    };
-    const auto& s0 = info[0];
-    const auto& s1 = info[1];
-    const auto& s2 = info[2];
-    const auto& s3 = info[3];
-    u16 A = s0.victims & s2.victims;
-    u16 B = s1.victims & s3.victims;
-    const bool splitA = s0.victims && s2.victims && A == 0;
-    const bool splitB = s1.victims && s3.victims && B == 0;
-    const bool checkIdleA = (checked(s0) && s2.victims == 0)
-                         || (checked(s2) && s0.victims == 0);
-    const bool checkIdleB = (checked(s1) && s3.victims == 0)
-                         || (checked(s3) && s1.victims == 0);
-    const bool mixedA = A && (checked(s0) != checked(s2));
-    const bool mixedB = B && (checked(s1) != checked(s3));
-    const bool differentA = mixedA
-      && ((s2.chasers & u16(~s0.checkers)) || (s0.chasers & u16(~s2.checkers)));
-    const bool differentB = mixedB
-      && ((s3.chasers & u16(~s1.checkers)) || (s1.chasers & u16(~s3.checkers)));
-    for (int i = 4; i < d; i += 2)
-    {
-        A &= info[i].victims;
-        B &= info[i + 1].victims;
-    }
-
-    if (!A && !B)
-    {
-        if (splitA && checkIdleB && s0.movedType != KING)
-            return loss_for(AColor);
-        if (splitB && checkIdleA && s1.movedType != KING)
-            return loss_for(BColor);
-        return VALUE_DRAW;
-    }
-    if (A && !B)
-        return loss_for(AColor);
-    if (!A && B)
-        return loss_for(BColor);
-    if (mixedA && !mixedB && differentA)
-        return loss_for(BColor);
-    if (!mixedA && mixedB && differentB)
-        return loss_for(AColor);
-
-    if (mixedA != mixedB)
-    {
-        collect(deepSize);
-        const Color mixedColor = mixedA ? AColor : BColor;
-        const Color pureColor = mixedA ? BColor : AColor;
-        const int parity = mixedA ? 0 : 1;
-        const u16 common = mixedA ? A : B;
-        int count = 0;
-        u16 identities = 0;
-        bool oldestWasCheck = false;
-        for (int i = parity; i < deepSize; i += 2)
-        {
-            const auto& x = info[i];
-            if (checked(x))
-            {
-                identities |= x.checkers;
-                oldestWasCheck = true;
-            }
-            else if (x.victims & common)
-            {
-                identities |= x.chasers;
-                oldestWasCheck = false;
-            }
-            else
-                break;
-            ++count;
-        }
-        if (count >= MultiChaserMoves && (identities & u16(identities - 1)))
-            return loss_for(pureColor);
-        return loss_for(oldestWasCheck ? mixedColor : pureColor);
-    }
-    if (mixedA && mixedB)
-    {
-        const bool phaseB = (checked(s1) && s0.chasers) || (checked(s3) && s2.chasers);
-        return loss_for(phaseB ? BColor : AColor);
-    }
-
-    const auto extended_multi = [&](Color side, u16 commonVictims) {
-        collect(deepSize);
-        int count = 0;
-        u16 identities = 0;
-        for (int i = side == AColor ? 0 : 1; i < deepSize; i += 2)
-        {
-            const auto& x = info[i];
-            if (checked(x))
-                identities |= x.checkers;
-            else
-            {
-                if (!(x.victims & commonVictims))
-                    break;
-                identities |= x.chasers;
-            }
-            ++count;
-            if (count >= MultiChaserMoves && (identities & u16(identities - 1)))
-                return true;
-        }
-        return false;
-    };
-    const bool multiA = extended_multi(AColor, A);
-    const bool multiB = extended_multi(BColor, B);
-    if (multiA != multiB)
-        return loss_for(multiA ? BColor : AColor);
-    return VALUE_DRAW;
 }
 
 }  // namespace Stockfish

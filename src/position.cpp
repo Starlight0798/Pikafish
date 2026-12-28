@@ -558,7 +558,8 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
     // ones which are going to be recalculated from scratch anyway
     std::memcpy(st, previousSt, offsetof(StateInfo, key));
     st->move  = m;
-    st->chase = givesCheck || capture(m) ? StateInfo::Chase::No : StateInfo::Chase::Unknown;
+    st->skyMove = givesCheck ? SkyMove::Check : SkyMove::Unknown;
+    st->skyLimit = SkyUnknown;
 
     Key k = previousSt->key ^ Zobrist::side;
 
@@ -1583,44 +1584,18 @@ void Position::undo_move(Move m, Piece captured, int id) {
 // perpetual check repetition or perpetual chase repetition that allows a player to claim a game result.
 bool Position::rule_judge(Value& result, int ply) {
 
-    const auto previous = [this](int d) -> const StateInfo& {
-        return stateInfos[(stateIdx - d) & (MAX_HIST - 1)];
-    };
-
-    if (st->repWindow >= 4 && filter[st->key] >= 1)
+    // A unilateral limit requires a different move; it is not checkmate.
+    // Mutual forcing can draw without a repeated board. Do not adjudicate
+    // the first return to a board as a win for either side.
+    if (sky_limit() == SkyDraw)
     {
-        bool checkThem = st->checkersBB && previous(2).checkersBB;
-        bool checkUs   = previous(1).checkersBB && previous(3).checkersBB;
-
-        for (int i = 4; i <= st->repWindow; i += 2)
-        {
-            const StateInfo* stp = &previous(i);
-            checkThem &= bool(stp->checkersBB);
-
-            // SkyRule judges the first completed cycle, including moves before the root.
-            if (stp->key == st->key && stp->piecePlacement == st->piecePlacement)
-            {
-                if (!checkThem && !checkUs)
-                {
-                    // Save the board which is going to be rolled back, so we don't need to do those moves again
-                    std::byte saved[offsetof(Position, filter)];
-                    std::memcpy(saved, (const void*) this, sizeof(saved));
-
-                    result = detect_sky_cycle(i, ply);
-
-                    std::memcpy((void*) this, saved, sizeof(saved));
-                    st = &stateInfos[stateIdx];
-                }
-                else
-                    // Checking detection
-                    result = !checkUs ? mate_in(ply) : !checkThem ? mated_in(ply) : VALUE_DRAW;
-
-                return true;
-            }
-
-            if (i + 1 <= st->repWindow)
-                checkUs &= bool(previous(i + 1).checkersBB);
-        }
+        result = MoveList<ALL>(*this).size() ? VALUE_DRAW : mated_in(ply);
+        return true;
+    }
+    if (st->repWindow >= 16 && filter[st->key] >= 1 && sky_fivefold())
+    {
+        result = VALUE_DRAW;
+        return true;
     }
 
     // 60 move rule

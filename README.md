@@ -108,19 +108,29 @@ the [UCI commands][wiki-uci-link] supported by Pikafish.
 
 ### SkyRule repetition handling
 
-All builds on this branch use SkyRule for repetition. The engine judges the
-first completed cycle automatically. Supply move history with
-`position startpos moves ...` or `position fen <initial FEN> moves ...` so the
-search can recognize cycles that began before the current turn. A standalone
-FEN omits that history.
+All builds require `Repetition Rule = SkyRule` (the only UCI combo choice).
+Supply `position startpos moves ...` or `position fen <initial FEN> moves ...`;
+a standalone FEN cannot recover earlier moves. A first repeated board is not
+an automatic win or loss.
 
-Separately, the engine avoids a seventh consecutive ordinary chase when
-another move is available, even across different attackers or targets and
-without a repeated position. This is a precaution based on observed games,
-not an assertion about the server's rules. A capture by either side resets
-both streaks. A check or idle move interrupts the mover's streak; a chase
-while answering check preserves it without incrementing it. Checks, captures
-and immediate wins are not filtered. This policy also applies to `searchmoves`:
+The 2026-12-25 trial orders check > one-move mate threat > new chase > idle.
+A capture resets both streaks. A king evading check with a chase plays an
+idle move; another such evasion preserves the streak without incrementing it.
+Changing attackers or targets does not reset a chase. Pure chases and pure
+mate threats are limited to six. A piece checking six times in a row cannot
+check again, even as part of a double check. A different piece can take over;
+the overall limit is 12 checks by two pieces or 18 by three or more. These
+piece-specific limits are inferred from game records and server rejections.
+Mutual long threats and threat vs chase draw. Mixed uninterrupted
+forcing runs are limited to 12 (one mover) or 18 (more). Six pure threats,
+counting actual movers for mixed runs and extending 18 to three or more are
+local assumptions, not published server parameters. The trial is not
+necessarily active in every room. Fivefold repetition counts the base board
+and quiet returns (both latest moves idle); it does not interrupt a forcing
+sequence. After 18 forcing moves, switching attack type cannot extend the run.
+
+If another legal move exists, the engine excludes continuations at the cap,
+except captures and immediate wins. This also applies to `searchmoves`:
 if the request contains only excluded moves, the engine returns `bestmove (none)`.
 Run `python3 tests/sky_chase.py src/pikafish-m4-sky/pikafish` to test it.
 
