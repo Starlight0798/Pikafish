@@ -116,13 +116,19 @@ an automatic win or loss.
 The 2026-12-25 trial orders check > one-move mate threat > new chase > idle.
 A capture resets both streaks. A king evading check with a chase plays an
 idle move; another such evasion preserves the streak without incrementing it.
-Changing attackers or targets does not reset a chase. Pure chases and pure
+Changing attackers or targets does not reset a chase. A moving attacker
+can renew a chase against the same target from a new square; unchanged
+attacks by stationary pieces do not count. Pure chases and pure
 mate threats are limited to six. A piece checking six times in a row cannot
 check again, even as part of a double check. A different piece can take over;
 the overall limit is 12 checks by two pieces or 18 by three or more. These
 piece-specific limits are inferred from game records and server rejections.
 Mutual long threats and threat vs chase draw. Mixed uninterrupted
-forcing runs are limited to 12 (one mover) or 18 (more). Six pure threats,
+forcing runs are limited to 12 (one mover) or 18 (more). The December 30–31
+rejections suggest that a check/chase run has its own one-mover limit of
+12 after a mate threat. Count all movers in that run, not just the last
+12 moves. For mixed runs including mate threats, also check the full
+uninterrupted sequence. Six pure threats,
 counting actual movers for mixed runs and extending 18 to three or more are
 local assumptions, not published server parameters. The trial is not
 necessarily active in every room. Fivefold repetition counts the base board

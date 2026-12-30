@@ -209,7 +209,7 @@ class Position {
     SkyMove     sky_classify_and_rewind(StateInfo* before);
     bool        sky_fivefold();
     SkyStreak   sky_streak(int parity);
-    SkyChaseMap sky_chased(Color c);
+    SkyChaseMap sky_chased(Color c, Bitboard exclude = 0);
     template<bool AfterMove = false>
     Key adjust_key60(Key k) const;
 

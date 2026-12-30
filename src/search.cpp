@@ -1592,6 +1592,9 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
     if (pos.rule_judge(result, ss->ply))
         return result;
 
+    if (threads.stop.load(std::memory_order_relaxed))
+        return value_draw(nodes);
+
     if (ss->ply >= MAX_PLY)
         return !ss->inCheck ? evaluate(pos) : VALUE_DRAW;
 
@@ -1714,6 +1717,9 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
 
         value = -qsearch<nodeType>(pos, ss + 1, -beta, -alpha);
         undo_move(pos, move);
+
+        if (threads.stop.load(std::memory_order_relaxed))
+            return value_draw(nodes);
 
         assert(value > -VALUE_INFINITE && value < VALUE_INFINITE);
 

@@ -33,7 +33,7 @@ bool Position::sky_chase_legal(Move m, Bitboard existingCheckers) const {
              & ~existingCheckers);
 }
 
-SkyChaseMap Position::sky_chased(Color c) {
+SkyChaseMap Position::sky_chased(Color c, Bitboard exclude) {
     ensure_extra_bitboards();
     SkyChaseMap chase;
     Bitboard checkUs = st->checkersBB;
@@ -42,7 +42,9 @@ SkyChaseMap Position::sky_chased(Color c) {
         std::swap(checkUs, checkThem);
     std::swap(c, sideToMove);
 
-    Bitboard attackers = pieces(sideToMove) ^ pieces(sideToMove, KING, PAWN);
+    // Only stationary attackers carry their old relations into the baseline.
+    // The mover can chase the same victim from a new square on the same line.
+    Bitboard attackers = pieces(sideToMove) & ~(pieces(sideToMove, KING, PAWN) | exclude);
     while (attackers)
     {
         Square    from = pop_lsb(attackers);
@@ -169,7 +171,7 @@ SkyMove Position::sky_classify_and_rewind(StateInfo* before) {
     if (kind == SkyMove::Unknown)
     {
         if ((checkers() && type_of(moved_piece(m)) == KING)
-            || !after.exact_diff(sky_chased(mover)).victims())
+            || !after.exact_diff(sky_chased(mover, square_bb(m.from_sq()))).victims())
             kind = SkyMove::Idle;
         else
             kind = checkers() ? SkyMove::EvadingChase : SkyMove::Chase;
@@ -236,6 +238,7 @@ SkyStreak Position::sky_streak(int parity) {
     sky_init_ids();
     int count = 0, pure = 0;
     u16 movers = 0, checkersSeen = 0, commonCheckers = 0;
+    bool hasKill = false, checkChase = false;
     SkyMove last = SkyMove::Unknown;
     SkyStreak streak;
     for (int d = 0; d < window; ++d)
@@ -266,14 +269,20 @@ SkyStreak Position::sky_streak(int parity) {
             break;
         if (kind == SkyMove::EvadingChase)
             continue;
+        // The first kill encountered ends the check/chase suffix (e396a863).
+        // Count all its movers, not just those in the last twelve moves. Keep
+        // scanning for longer mixed runs which include kills (86deddaa).
+        if (!hasKill && kind == SkyMove::Kill)
+        {
+            checkChase = count >= 12 && pure < count && !(movers & (movers - 1));
+            hasKill = true;
+        }
         if (!count)
             last = kind;
         if (count == pure && kind == last)
             ++pure;
         movers |= moved;
         ++count;
-        // A second mover earlier in the same uninterrupted streak changes
-        // the cap even if the last twelve moves were by just one piece.
         if (count >= 18 || (count < 6 && count + (window - d - 1) / 2 < 6))
             break;
     }
@@ -291,7 +300,8 @@ SkyStreak Position::sky_streak(int parity) {
         streak.pure = SkyKill;
     if (last == SkyMove::Chase && pure >= 6)
         streak.pure = SkyChase;
-    streak.mixed = count >= 18 || (count != pure && count >= 12 && !(movers & (movers - 1)));
+    streak.mixed = checkChase || count >= 18
+                || (count != pure && count >= 12 && !(movers & (movers - 1)));
     std::memcpy((void*) this, saved, sizeof(saved));
     st = &stateInfos[stateIdx];
     return streak;
@@ -334,7 +344,7 @@ bool Position::sky_forbidden(Move m, SkyLimit limit) {
         // A discovered checker stays in place; a moving one keeps its ID.
         sky_init_ids();
         if (!check)
-            before = sky_chased(us);
+            before = sky_chased(us, square_bb(m.from_sq()));
         idBoard[m.to_sq()] = idBoard[m.from_sq()];
     }
     do_move(m);

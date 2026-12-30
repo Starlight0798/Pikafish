@@ -234,7 +234,7 @@ def main():
     parser.add_argument("engine", type=Path)
     parser.add_argument("--starts", type=int, default=100)
     parser.add_argument("--report", type=Path, required=True)
-    parser.add_argument("--expected-nodes", type=int, default=2389347)
+    parser.add_argument("--expected-nodes", type=int, default=2284296)
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
     report = {

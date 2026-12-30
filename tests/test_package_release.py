@@ -46,7 +46,7 @@ class PackageTest(unittest.TestCase):
             compiler = 'Apple clang version 21' if platform.startswith('macos') else 'g++.exe 11.2.0'
             (folder / 'compiler.txt').write_text(compiler)
             report = dict(passed=True, mode='full', starts=100, requested_starts=100, sky_chase=True,
-                          engine_name=f'Pikafish dev-{date}-{commit[:8]}', nodes=2389347, nps=100,
+                          engine_name=f'Pikafish dev-{date}-{commit[:8]}', nodes=2284296, nps=100,
                           sha256=package.digest(folder / binary), nnue_sha256=package.NNUE)
             (folder / 'verification.json').write_text(json.dumps(report))
 
@@ -65,7 +65,7 @@ class PackageTest(unittest.TestCase):
         for platform in package.PLATFORMS:
             report = self.inputs / platform / 'verification.json'
             saved = report.read_bytes()
-            for change in [dict(mode='smoke'), dict(starts=99), dict(sky_chase=False), dict(nodes=0),
+            for change in [dict(mode='smoke'), dict(starts=99), dict(sky_chase=False), dict(nodes=2389347),
                            dict(engine_name='wrong commit'), dict(sha256='changed'), dict(nnue_sha256='changed')]:
                 with self.subTest(platform=platform, change=change):
                     report.write_text(json.dumps({**json.loads(saved), **change}))

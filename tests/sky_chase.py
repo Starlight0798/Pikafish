@@ -44,6 +44,23 @@ CASES = [
      "b3c3", "e6e7"),
     ("2bak4/1c7/b2a5/1CN3P1P/9/9/2n6/3A1A3/9/3K5 b - - 46 85",
      "c3b1 d0d1 b1c3 d1d0 " * 3, "c3b1 c3e2", "b8b7"),
+    # December 30-31 rejections. Only e4d4 in 8ca02d9c was recorded at
+    # submission; other continuations probe the reported rule boundaries.
+    # 0058945e: the rook stays on the advisor's file, including on f6f7.
+    ("2ba1aC2/4k4/9/4CR2p/4c4/3c4P/P2p5/3A1N3/4K4/5r3 w - - 0 59",
+     "f6f5 e5e4 f5f6 e4e5 " * 3, "f6f5 f6f7", "f6g6"),
+    # e6686cea: g5g4 still chases the pawn on g2.
+    ("4ka3/4a4/b2n5/r8/3R5/p3N4/9/4B2p1/9/2BAKA3 w - - 0 49",
+     "d5h5 h2g2 h5g5 a6e6 g5g4 g2h2 g4h4 h2g2 h4g4 g2h2 g4h4 h2g2",
+     "h4g4 h4h2", "h4h5"),
+    # 8ca02d9c: the checking rook keeps attacking the bishop on c4.
+    ("4kc3/4a4/4r4/5P3/9/2B6/9/R8/3K5/9 b - - 0 83",
+     "e7e4 a2e2 " + "e4d4 e2d2 d4e4 d2e2 " * 4 + "e4d4 e2d2 d4f4 f6e6 f4e4 d2e2",
+     "e4d4 e4f4", "e4e5"),
+    # e396a863: two earlier king evasions threaten mate before the rook cycle.
+    ("2bk5/6P2/b4a3/2r6/9/9/4R4/9/4A4/4K4 w - - 0 154",
+     "e1d2 c6c0 e0e1 c0c1 e1e2 c1c8 e3e9 d9d8 e9e7 d8d9 " + "e7e9 d9d8 e9e7 d8d9 " * 5,
+     "e7e9 e7b7", "e7e8"),
     # Server-rejected seventh checks (32761ab4, efee98f1, 8f1a9218).
     # Moving the rook can give a discovered cannon check or a double check.
     ("C3k1b2/4a4/4ba3/1R6p/2pn5/9/2r2n2P/4BN3/4A4/3AK1B2 w - - 0 57",
@@ -117,6 +134,19 @@ def run(engine):
             assert best(fen, prefix, "g9g8") == "g9g8"
             assert best(fen, prefix + " g9g8 i8i9") == "g8g9"
             assert best(fen, prefix + " g9g8 i8i9 g8g9 i9i8", "g9g8") == "(none)"
+
+            # Unlike the king's mate threats in e396a863, an earlier knight
+            # chase belongs to the check/chase run. Two movers allow 18.
+            fen = "2bkN4/6P2/b4a3/9/2r6/9/4R4/3AK4/9/9 w - - 0 1"
+            prefix = "e9d7 c5c8 e3e9 d9d8 e9e7 d8d9 "
+            cycle = "e7e9 d9d8 e9e7 d8d9 "
+            assert best(fen, prefix + cycle * 5, "e7e9") == "e7e9"
+            assert best(fen, prefix + cycle * 7 + "e7e9 d9d8", "e9e7") == "(none)"
+
+            # Server draw: the cannon also chases (the advisor on d0), so
+            # there is no unilateral ban on continuing the rook chase.
+            fen = "4ka3/4a4/4b4/9/2n3b2/p3p4/9/3AB3B/7R1/3A1K2c w - - 0 61"
+            assert best(fen, "h1i1 i0h0 i1h1 h0i0 " * 3, "h1i1") == "h1i1"
 
             # d5c5 threatens c5c9 mate: exactly twelve single-mover forcing moves.
             fen = "4ka3/4a4/8b/9/3R5/6B1r/9/9/9/2BAKA3 w - - 4 80"
