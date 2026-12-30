@@ -1,25 +1,13 @@
 #!/bin/bash
 set -euo pipefail
-
 cd "$(dirname "$0")/.."
-output=src/pikafish-m4-sky
-network=pikafish.nnue
-sha256=071aefc0730e124876a97609a4a75624d62fa5d3155858c9646a1a8272e9e458
-
-# Isolate the PGO run from other builds and their working-directory networks.
-mkdir -p "$output"
-build=$(mktemp -d "$output/.build.XXXXXX")
-trap 'rm -rf "$build"' EXIT
-git ls-files -z -- src scripts | tar -cf - --null -T - | tar -xf - -C "$build"
-
-if [[ -f "$output/$network" ]]; then
-    cp "$output/$network" "$build/src/$network"
-else
-    curl -fL --max-time 300 -o "$build/src/$network" \
-        "https://github.com/official-pikafish/Networks/releases/download/master-net/$network"
-fi
-printf '%s  %s\n' "$sha256" "$build/src/$network" | shasum -a 256 -c -
-
-make -C "$build/src" -j4 profile-build ARCH=apple-silicon COMP=clang CPPFLAGS=-DPIKAFISH_M4
-mv "$build/src/$network" "$output/"
-mv "$build/src/pikafish" "$output/"
+[[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || { echo 'Native macOS arm64 required' >&2; exit 1; }
+source scripts/native-build.sh
+output=${1:-src/pikafish-m4-sky}
+prepare_build "$output" "$output/pikafish.nnue"
+export MACOSX_DEPLOYMENT_TARGET=26.0
+clang++ --version > "$build/compiler.txt"
+make -j"${JOBS:-4}" profile-build ARCH=apple-silicon COMP=clang CPPFLAGS=-DPIKAFISH_M4 \
+    GIT_SHA="$sha" GIT_DATE="$stamp" GIT_DIFFINDEX=
+printf '%s\n' 'Native macOS apple-silicon Clang PGO=yes LTO=yes -DPIKAFISH_M4' > "$build/build.txt"
+mv pikafish pikafish.nnue "$build/compiler.txt" "$build/build.txt" "$out/"

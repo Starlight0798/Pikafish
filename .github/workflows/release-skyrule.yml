@@ -1,0 +1,121 @@
+name: Native SkyRule release
+
+on:
+  push:
+    branches: ['perf/pluto/m4-profile']
+    tags: ['skyrule-*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Trial package name (skyrule-YYYY.MM.DD); never publishes'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      startsWith(github.ref, 'refs/tags/skyrule-') ||
+      contains(github.event.head_commit.message, '[skyrule-trial]')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            platform: macos-arm64
+            exe: pikafish
+          - os: windows-2022
+            platform: windows-x86-64-avx2
+            exe: pikafish.exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and train on Windows with pinned MinGW-w64
+        if: runner.os == 'Windows'
+        run: |
+          set -euo pipefail
+          tools=$(cygpath -u "$RUNNER_TEMP")/skyrule-gcc
+          mkdir "$tools"
+          curl -fsSL --retry 3 --max-time 300 -o "$tools/gcc.7z" \
+            https://github.com/cristianadam/mingw-builds/releases/download/v11.2.0-rev3/x86_64-11.2.0-release-posix-seh-rt_v9-rev3.7z
+          (cd "$tools" && echo '152c6d28deb7107ac67257bb21edf80f650b85567c5baf9a23d211a35dfbcc49  gcc.7z' | sha256sum -c - && 7z x -y gcc.7z)
+          export PATH="$tools/mingw64/bin:$PATH"
+          MAKE=mingw32-make bash scripts/build-windows.sh native
+      - name: Build and train on Apple Silicon
+        if: runner.os == 'macOS'
+        run: bash scripts/build-m4.sh native
+      - name: Verify the final bytes on their native OS
+        run: python tests/verify_release.py native/${{ matrix.exe }} --starts 100 --report native/verification.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: native/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  package:
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      pin: ${{ steps.bundle.outputs.pin }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: inputs
+      - id: bundle
+        name: Check both reports and bundle corresponding source
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if [[ $GITHUB_EVENT_NAME == push && $GITHUB_REF_TYPE == branch ]]; then
+            TAG="skyrule-$(git show -s --format=%cs HEAD | tr '-' '.')"
+          fi
+          python3 tests/test_package_release.py
+          python3 scripts/package-release.py inputs dist "$TAG" --github-output "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: skyrule-release
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/skyrule-')
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: skyrule-release
+          path: dist
+      - name: Publish a new tag only (never overwrite an existing release)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          PIN: ${{ needs.package.outputs.pin }}
+        run: |
+          [[ $PIN =~ ^[a-f0-9]{64}$ ]]
+          [[ $(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha) == "$GITHUB_SHA" ]]
+          gh release create "$TAG" dist/*.tar.gz --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$TAG" --notes "Native macOS arm64 + Windows AVX2. Source: $GITHUB_SHA. SHA256SUMS SHA-256: $PIN"

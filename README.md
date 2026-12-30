@@ -134,6 +134,13 @@ except captures and immediate wins. This also applies to `searchmoves`:
 if the request contains only excluded moves, the engine returns `bestmove (none)`.
 Run `python3 tests/sky_chase.py src/pikafish-m4-sky/pikafish` to test it.
 
+### Native SkyRule releases
+
+See [SKYRULE-RELEASE.md](SKYRULE-RELEASE.md) for pinned Windows AVX2 and
+macOS arm64 PGO builds, native acceptance tests, tagging and workbench import.
+On Windows with Git Bash and MinGW-w64 on PATH, run `bash scripts/build-windows.sh`
+(set `MAKE=mingw32-make` when using the original MinGW executable name).
+
 ### Apple M4 match build
 
 From the root of a Git checkout on Apple Silicon, run `./scripts/build-m4.sh`.
