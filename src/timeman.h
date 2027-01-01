@@ -57,7 +57,7 @@ class TimeManagement {
    private:
     static constexpr TimePoint NoBound = std::numeric_limits<TimePoint>::max() / 2;
 
-    TimePoint startTime   = 0;
+    TimePoint startTime;
     TimePoint optimumTime = NoBound;
     TimePoint maximumTime = NoBound;
 

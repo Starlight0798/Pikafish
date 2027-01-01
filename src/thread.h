@@ -83,15 +83,6 @@ class Thread {
     void clear_worker();
     void run_custom_job(std::function<void()> f);
 
-    // Run short setup on the caller while the worker is parked. Keep the
-    // dispatch lock until setup is complete; f must not re-enter this thread.
-    template<typename F>
-    void run_while_idle(F&& f) {
-        std::unique_lock<std::mutex> lk(mutex);
-        cv.wait(lk, [&] { return !searching; });
-        f();
-    }
-
     void ensure_network_replicated();
 
     // Thread has been slightly altered to allow running custom jobs, so
@@ -146,7 +137,6 @@ class ThreadPool {
     // The command thread selects once, before releasing the ponder wait.
     void select_secondary() { secondarySelected = true; }
     bool secondary_selected() const { return secondarySelected; }
-    bool selected_ready() const;
     u32  ponder_id() const { return ponderId; }
     void  run_on_thread(usize threadId, std::function<void()> f);
     void  wait_on_thread(usize threadId);

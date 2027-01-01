@@ -316,67 +316,43 @@ static Search::RootMoves allowed_roots(Position& pos, const Search::LimitsType& 
 // Copy both histories before returning to the command loop. No worker keeps
 // pointers into the caller's positions. A rejected pair starts neither root.
 bool ThreadPool::start_thinking(Position& pos, Search::LimitsType limits, Position* secondary, u32 id) {
-    // Even parked helpers can still be read by the previous main search
-    // during voting and final PV output.
     main_thread()->wait_for_search_finished();
     auto rootMoves = allowed_roots(pos, limits);
     auto otherMoves = secondary ? allowed_roots(*secondary, limits) : Search::RootMoves{};
-    if ((id && rootMoves.empty()) || (secondary && (otherMoves.empty() || size() < 4)))
+    if (secondary && (rootMoves.empty() || otherMoves.empty() || size() < 4))
         return false;
 
     split             = size() - (secondary ? size() / 4 : 0);
-    ponderId          = secondary ? id : 0;
+    ponderId          = id;
     secondarySelected = false;
     main_manager()->stopOnPonderhit = stop = false;
     main_manager()->ponder                 = limits.ponderMode;
     main_manager()->callsCnt               = 0;
     increaseDepth = true;
 
-    auto initialize = [&](Thread& th) {
-        const bool second = th.id() >= split;
-        auto&      root   = second ? *secondary : pos;
-        auto&      w      = *th.worker;
-        w.limits          = limits;
-        w.firstIterationReady = false;
-        w.nodes = w.bestMoveChanges = 0;
-        w.nmpMinPly = w.rootDepth = 0;
-        w.rootMoves = second ? otherMoves : rootMoves;
-        w.rootPos.set(root);
-        w.rootPos.copy_state_infos(root);
-    };
+    for (auto&& th : threads)
+    {
+        th->run_custom_job([&, worker = th.get()]() {
+            const bool second = worker->id() >= split;
+            auto&      root   = second ? *secondary : pos;
+            auto&      w      = *worker->worker;
+            w.limits          = limits;
+            w.nodes = w.bestMoveChanges = 0;
+            w.nmpMinPly = w.rootDepth = 0;
+            w.rootMoves = second ? otherMoves : rootMoves;
+            w.rootPos.set(root);
+            w.rootPos.copy_state_infos(root);
+        });
+    }
 
-    // Keep the large history copies parallel. Prepare the main worker on
-    // the caller while helpers copy, saving a wakeup and round trip even
-    // when there are no helpers.
-#ifdef WB_BASELINE_STARTUP
-    constexpr usize firstAsync = 0;
-#else
-    constexpr usize firstAsync = 1;
-#endif
-    for (usize i = firstAsync; i < size(); ++i)
-        threads[i]->run_custom_job([&, i]() { initialize(*threads[i]); });
-
-    if constexpr (firstAsync == 1)
-        main_thread()->run_while_idle([&]() { initialize(*main_thread()); });
-
-    // Finish all reads of the caller's roots before publishing the search.
-    for (usize i = firstAsync; i < size(); ++i)
-        threads[i]->wait_for_search_finished();
+    for (auto&& th : threads)
+        th->wait_for_search_finished();
 
     if (secondary)
         sync_cout << "info string wbponder id " << id << " ready primary " << split
                   << " secondary " << size() - split << sync_endl;
-    else if (id)
-        sync_cout << "info string wbsingle id " << id << " ready" << sync_endl;
     main_thread()->start_searching();
     return true;
-}
-
-bool ThreadPool::selected_ready() const {
-    if (!secondarySelected)
-        return main_thread()->worker->firstIterationReady;
-    return std::any_of(threads.begin() + split, threads.end(),
-                       [](const auto& th) { return th->worker->firstIterationReady.load(); });
 }
 
 Thread* ThreadPool::get_best_thread() const {
@@ -384,27 +360,18 @@ Thread* ThreadPool::get_best_thread() const {
     const bool second = secondarySelected;
     const auto first  = second ? threads.begin() + split : threads.begin();
     const auto last   = second ? threads.end() : threads.begin() + split;
-    // Only a promoted ponder can be cut short by FastHit. Explicit stop
-    // before depth one still has the ordinary legal-root fallback.
-    const bool completedOnly = first->get()->worker->limits.ponderMode && selected_ready();
-    const auto eligible = [completedOnly](const auto& th) {
-        return !completedOnly || th->worker->firstIterationReady.load();
-    };
-    Thread* bestThread = std::find_if(first, last, eligible)->get();
+    Thread* bestThread = first->get();
     Value   minScore   = VALUE_INFINITE;
 
     std::unordered_map<Move, i64, Move::MoveHash> votes(
       2 * std::min(size(), bestThread->worker->rootMoves.size()));
 
     for (auto it = first; it != last; ++it)
-        if (eligible(*it))
-            minScore = std::min(minScore, (*it)->worker->rootMoves[0].score);
+        minScore = std::min(minScore, (*it)->worker->rootMoves[0].score);
 
     // Vote only among workers searching the selected root.
     for (auto it = first; it != last; ++it)
     {
-        if (!eligible(*it))
-            continue;
         const auto& best = (*it)->worker->rootMoves[0];
         votes[best.pv[0]] += best.score - minScore + 14;
     }
@@ -412,8 +379,6 @@ Thread* ThreadPool::get_best_thread() const {
     for (auto it = first; it != last; ++it)
     {
         const auto& th = *it;
-        if (!eligible(th))
-            continue;
         const auto& bestThreadMove = bestThread->worker->rootMoves[0];
         const auto& newThreadMove  = th->worker->rootMoves[0];
 

@@ -10,11 +10,6 @@ on:
         description: 'Trial package name (skyrule-YYYY.MM.DD); never publishes'
         required: true
         type: string
-      profile_workload:
-        description: 'PGO training (bench is the stock control)'
-        type: choice
-        default: mixed
-        options: [mixed, bench]
 
 permissions:
   contents: read
@@ -36,8 +31,6 @@ jobs:
             platform: windows-x86-64-avx2
             exe: pikafish.exe
     runs-on: ${{ matrix.os }}
-    env:
-      PROFILE_WORKLOAD: ${{ inputs.profile_workload || 'mixed' }}
     timeout-minutes: 45
     defaults:
       run:
@@ -49,8 +42,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Check mixed PGO driver
-        run: python tests/test_mixed_pgo.py
       - name: Build and train on Windows with pinned MinGW-w64
         if: runner.os == 'Windows'
         run: |
@@ -65,8 +56,6 @@ jobs:
       - name: Build and train on Apple Silicon
         if: runner.os == 'macOS'
         run: bash scripts/build-m4.sh native
-      - name: Exercise atomic misses and FastHit on final bytes
-        run: python tests/atomic_miss.py native/${{ matrix.exe }}
       - name: Exercise standard UCI and dual ponder on final bytes
         run: python tests/dual_ponder.py native/${{ matrix.exe }}
       - name: Verify the final bytes on their native OS
