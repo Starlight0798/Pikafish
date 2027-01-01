@@ -63,6 +63,7 @@ class UCIEngine {
 
     static void print_info_string(std::string_view str);
 
+    void wbponder(std::istream& is, bool hit);
     void go(std::istringstream& is);
     void bench(std::istream& args);
     void benchmark(std::istream& args);

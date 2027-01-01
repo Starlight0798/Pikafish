@@ -112,6 +112,8 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
     options.add(  //
       "Ponder", Option(false));
 
+    options.add("WB_DualPonderV1", Option(false));
+
     options.add(  //
       "MultiPV", Option(1, 1, MAX_MOVES));
 
@@ -153,7 +155,77 @@ void Engine::go(Search::LimitsType& limits) {
 
     threads.start_thinking(pos, limits);
 }
-void Engine::stop() { threads.stop = true; }
+
+std::string Engine::dual_ponder(u32 id, const std::string& primary, const std::string& secondary,
+                                TimePoint start, TimePoint movetime) {
+    if (!options["WB_DualPonderV1"] || !options["Ponder"])
+        return "disabled";
+    if (id <= lastPonderId)
+        return "stale-id";
+    if (pendingPonderId || (threads.main_thread()->busy() && !threads.stop))
+        return "busy";
+    if (threads.size() < 4)
+        return "threads";
+    if (primary == secondary || movetime <= 0)
+        return "invalid-pair";
+
+    wait_for_search_finished();
+    Value result;
+    if (pos.rule_judge(result))
+        return "terminal";
+
+    // Both branches start at the same *opponent* position. Retain the move
+    // ring and repetition filter, not just the FEN, and leave pos untouched.
+    const auto limit = pos.sky_limit();
+    auto branch = [&](const std::string& name) -> std::unique_ptr<Position> {
+        auto move = UCIEngine::to_move(pos, name);
+        if (move == Move::none() || (limit && pos.sky_forbidden(move, limit)))
+            return nullptr;
+        auto root = std::make_unique<Position>();
+        if (root->set(pos))
+            return nullptr;
+        root->copy_state_infos(pos);
+        root->do_move(move);
+        if (root->rule_judge(result))
+            return nullptr;
+        return root;
+    };
+    auto first = branch(primary);
+    if (!first)
+        return "primary";
+    auto second = branch(secondary);
+    if (!second)
+        return "secondary";
+
+    verify_network();
+    Search::LimitsType limits;
+    limits.startTime  = start;
+    limits.movetime   = movetime;
+    limits.ponderMode = true;
+    pendingPonderId   = id;
+    if (!threads.start_thinking(*first, limits, second.get(), id))
+    {
+        pendingPonderId = 0;
+        return "no-reply";
+    }
+    dirty = searchIsBounded = true;
+    lastPonderId = id;
+    return {};
+}
+
+bool Engine::dual_ponderhit(u32 id, bool secondary) {
+    if (!id || !pendingPonderId.compare_exchange_strong(id, 0))
+        return false;
+    if (secondary)
+        threads.select_secondary();
+    threads.main_manager()->ponder = false;
+    return true;
+}
+
+void Engine::stop() {
+    pendingPonderId = 0;
+    threads.stop = true;
+}
 
 void Engine::search_clear() {
     finish_search();
@@ -200,6 +272,8 @@ void Engine::finish_search() {
 
 std::optional<PositionSetError> Engine::set_position(const std::string&              fen,
                                                      const std::vector<std::string>& moves) {
+    if (pendingPonderId)
+        stop();
     auto err = pos.set(fen);
     if (err.has_value())
         return err;
@@ -257,7 +331,10 @@ void Engine::set_tt_size(usize mb) {
     tt.resize(mb, threads);
 }
 
-void Engine::set_ponderhit(bool b) { threads.main_manager()->ponder = b; }
+void Engine::set_ponderhit(bool b) {
+    if (!pendingPonderId)
+        threads.main_manager()->ponder = b;
+}
 
 // network related
 

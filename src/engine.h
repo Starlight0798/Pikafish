@@ -19,6 +19,7 @@
 #ifndef ENGINE_H_INCLUDED
 #define ENGINE_H_INCLUDED
 
+#include <atomic>
 #include <functional>
 #include <filesystem>
 #include <map>
@@ -68,6 +69,9 @@ class Engine {
 
     // non blocking call to start searching
     void go(Search::LimitsType&);
+    std::string dual_ponder(u32 id, const std::string& primary, const std::string& secondary,
+                            TimePoint start, TimePoint movetime);
+    bool dual_ponderhit(u32 id, bool secondary);
     // non blocking call to stop searching
     void stop();
 
@@ -137,6 +141,10 @@ class Engine {
     bool dirty;  // have histories and tt been modified since the last clear?
     // does the last search end without 'stop'?
     bool searchIsBounded = true;
+    // stop() can run from a worker callback. Only the command thread advances
+    // the high-water mark, which survives ucinewgame.
+    std::atomic<u32> pendingPonderId{0};
+    u32              lastPonderId = 0;
 
     Search::SearchManager::UpdateContext  updateContext;
     std::function<void(std::string_view)> onVerifyNetwork;

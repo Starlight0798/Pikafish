@@ -321,11 +321,17 @@ void Search::Worker::start_searching() {
     if (!limits.depth)
         bestThread = threads.get_best_thread()->worker.get();
 
+    // Output boundary: any primary PV already buffered in the pipe precedes
+    // this marker. All helpers have joined; only the selected root follows.
+    if (threads.secondary_selected())
+        sync_cout << "info string wbponder id " << threads.ponder_id() << " selected branch 2"
+                  << sync_endl;
+
     main_manager()->iterValue.fill(bestThread->rootMoves[0].score);
     main_manager()->bestPreviousAverageScore = bestThread->rootMoves[0].averageScore;
 
     if (bestThread->rootMoves[0].pv.size() == 1
-        && bestThread->rootMoves[0].extract_ponder_from_tt(tt, rootPos))
+        && bestThread->rootMoves[0].extract_ponder_from_tt(tt, bestThread->rootPos))
         uciPvSent = false;
 
     // Send PV info if it has changed since last output in iterative_deepening()
@@ -437,7 +443,8 @@ bool Search::Worker::iterative_deepening() {
             std::stable_sort(rootMoves.begin() + pvFirst, rootMoves.begin() + pvIdx + 1);
 
             // Having sorted the PV lines searched so far, we update the GUI
-            if (mainThread && !threads.stop && (pvIdx + 1 == multiPV || nodes > NODES_LIMIT_OUTPUT))
+            if (mainThread && !threads.stop && !threads.secondary_selected()
+                && (pvIdx + 1 == multiPV || nodes > NODES_LIMIT_OUTPUT))
             {
                 main_manager()->output_pv(*this, threads, tt, rootDepth);
                 uciPvSent = (pvIdx + 1 == multiPV);
@@ -609,7 +616,8 @@ void Search::Worker::search_aspiration_window(Stack* ss, usize multiPV, int sear
         // When failing high/low give some update before a re-search. To avoid
         // excessive output that could hang GUIs like Fritz 19, only start
         // at nodes > 10M (rather than depth N, which can be reached quickly).
-        if (is_mainthread() && multiPV == 1 && nodes > NODES_LIMIT_OUTPUT)
+        if (is_mainthread() && multiPV == 1 && nodes > NODES_LIMIT_OUTPUT
+            && !threads.secondary_selected())
             main_manager()->output_pv(*this, threads, tt, rootDepth);
 
         // In case of failing low/high increase aspiration window and re-search,
@@ -1096,7 +1104,7 @@ moves_loop:  // When in check, search starts here
 
         ss->moveCount = ++moveCount;
 
-        if (rootNode && is_mainthread() && nodes > NODES_LIMIT_OUTPUT)
+        if (rootNode && is_mainthread() && nodes > NODES_LIMIT_OUTPUT && !threads.secondary_selected())
             main_manager()->updates.onIter({depth, UCIEngine::move(move), moveCount + pvIdx});
         if (PvNode)
             (ss + 1)->pv = nullptr;
@@ -1944,6 +1952,10 @@ void SearchManager::check_time(Search::Worker& worker) {
     callsCnt = worker.limits.nodes ? int(std::min(worker.limits.nodes / 1024, u64(512))) : 512;
 
     static TimePoint lastInfoTime = now();
+
+    // Acquire the branch selection before sampling that branch's nodes.
+    if (worker.threads.ponder_id() && ponder)
+        return;
 
     TimePoint elapsed = tm.elapsed([&worker]() { return worker.threads.nodes_searched(); });
     TimePoint tick    = worker.limits.startTime + elapsed;

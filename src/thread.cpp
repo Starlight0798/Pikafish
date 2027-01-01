@@ -146,7 +146,17 @@ void Thread::idle_loop() {
 
 Search::SearchManager* ThreadPool::main_manager() { return main_thread()->worker->main_manager(); }
 
-u64 ThreadPool::nodes_searched() const { return accumulate(&Search::Worker::nodes); }
+u64 ThreadPool::nodes_searched() const {
+    if (!ponderId)
+        return accumulate(&Search::Worker::nodes);
+
+    const bool second = secondarySelected;
+    u64        total  = 0;
+    for (auto& th : threads)
+        if ((th->id() >= split) == second)
+            total += th->worker->nodes.load(std::memory_order_relaxed);
+    return total;
+}
 
 static usize next_power_of_two(u64 count) { return count > 1 ? 2ULL << msb(count - 1) : 1; }
 
@@ -277,18 +287,7 @@ void ThreadPool::wait_on_thread(usize threadId) {
 
 usize ThreadPool::num_threads() const { return threads.size(); }
 
-// Wakes up main thread waiting in idle_loop() and returns immediately.
-// Main thread will wake up other threads and start the search.
-void ThreadPool::start_thinking(Position& pos, Search::LimitsType limits) {
-
-    main_thread()->wait_for_search_finished();
-
-    main_manager()->stopOnPonderhit = stop = false;
-    main_manager()->ponder                 = limits.ponderMode;
-    main_manager()->callsCnt               = 0;
-
-    increaseDepth = true;
-
+static Search::RootMoves allowed_roots(Position& pos, const Search::LimitsType& limits) {
     Search::RootMoves rootMoves;
 
     for (const auto& uciMove : limits.searchmoves)
@@ -311,43 +310,75 @@ void ThreadPool::start_thinking(Position& pos, Search::LimitsType limits) {
                                            return pos.sky_forbidden(rm.pv[0], limit);
                                        }),
                         rootMoves.end());
+    return rootMoves;
+}
+
+// Copy both histories before returning to the command loop. No worker keeps
+// pointers into the caller's positions. A rejected pair starts neither root.
+bool ThreadPool::start_thinking(Position& pos, Search::LimitsType limits, Position* secondary, u32 id) {
+    main_thread()->wait_for_search_finished();
+    auto rootMoves = allowed_roots(pos, limits);
+    auto otherMoves = secondary ? allowed_roots(*secondary, limits) : Search::RootMoves{};
+    if (secondary && (rootMoves.empty() || otherMoves.empty() || size() < 4))
+        return false;
+
+    split             = size() - (secondary ? size() / 4 : 0);
+    ponderId          = id;
+    secondarySelected = false;
+    main_manager()->stopOnPonderhit = stop = false;
+    main_manager()->ponder                 = limits.ponderMode;
+    main_manager()->callsCnt               = 0;
+    increaseDepth = true;
 
     for (auto&& th : threads)
     {
-        th->run_custom_job([&]() {
-            th->worker->limits = limits;
-            th->worker->nodes = th->worker->bestMoveChanges = 0;
-            th->worker->nmpMinPly                           = 0;
-            th->worker->rootDepth                           = 0;
-            th->worker->rootMoves                           = rootMoves;
-            th->worker->rootPos.set(pos);
-            th->worker->rootPos.copy_state_infos(pos);
+        th->run_custom_job([&, worker = th.get()]() {
+            const bool second = worker->id() >= split;
+            auto&      root   = second ? *secondary : pos;
+            auto&      w      = *worker->worker;
+            w.limits          = limits;
+            w.nodes = w.bestMoveChanges = 0;
+            w.nmpMinPly = w.rootDepth = 0;
+            w.rootMoves = second ? otherMoves : rootMoves;
+            w.rootPos.set(root);
+            w.rootPos.copy_state_infos(root);
         });
     }
 
     for (auto&& th : threads)
         th->wait_for_search_finished();
 
+    if (secondary)
+        sync_cout << "info string wbponder id " << id << " ready primary " << split
+                  << " secondary " << size() - split << sync_endl;
     main_thread()->start_searching();
+    return true;
 }
 
 Thread* ThreadPool::get_best_thread() const {
 
-    Thread* bestThread = threads.front().get();
+    const bool second = secondarySelected;
+    const auto first  = second ? threads.begin() + split : threads.begin();
+    const auto last   = second ? threads.end() : threads.begin() + split;
+    Thread* bestThread = first->get();
     Value   minScore   = VALUE_INFINITE;
 
     std::unordered_map<Move, i64, Move::MoveHash> votes(
       2 * std::min(size(), bestThread->worker->rootMoves.size()));
 
-    for (auto&& th : threads)
-        minScore = std::min(minScore, th->worker->rootMoves[0].score);
+    for (auto it = first; it != last; ++it)
+        minScore = std::min(minScore, (*it)->worker->rootMoves[0].score);
 
-    // Vote according to score, and select the best thread
-    for (auto&& th : threads)
-        votes[th->worker->rootMoves[0].pv[0]] += th->worker->rootMoves[0].score - minScore + 14;
-
-    for (auto&& th : threads)
+    // Vote only among workers searching the selected root.
+    for (auto it = first; it != last; ++it)
     {
+        const auto& best = (*it)->worker->rootMoves[0];
+        votes[best.pv[0]] += best.score - minScore + 14;
+    }
+
+    for (auto it = first; it != last; ++it)
+    {
+        const auto& th = *it;
         const auto& bestThreadMove = bestThread->worker->rootMoves[0];
         const auto& newThreadMove  = th->worker->rootMoves[0];
 

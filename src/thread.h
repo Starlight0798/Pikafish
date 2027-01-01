@@ -91,6 +91,10 @@ class Thread {
     // appropriate specificity regarding search, from the point of view of an
     // outside user, so renaming of this function is left for whenever that happens.
     void  wait_for_search_finished();
+    bool  busy() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return searching;
+    }
     usize id() const { return idx; }
 
     LargePagePtr<Search::Worker> worker;
@@ -129,7 +133,11 @@ class ThreadPool {
     ThreadPool& operator=(const ThreadPool&) = delete;
     ThreadPool& operator=(ThreadPool&&)      = delete;
 
-    void  start_thinking(Position&, Search::LimitsType);
+    bool  start_thinking(Position&, Search::LimitsType, Position* secondary = nullptr, u32 id = 0);
+    // The command thread selects once, before releasing the ponder wait.
+    void select_secondary() { secondarySelected = true; }
+    bool secondary_selected() const { return secondarySelected; }
+    u32  ponder_id() const { return ponderId; }
     void  run_on_thread(usize threadId, std::function<void()> f);
     void  wait_on_thread(usize threadId);
     usize num_threads() const;
@@ -161,6 +169,11 @@ class ThreadPool {
     auto empty() const noexcept { return threads.empty(); }
 
    private:
+    // Immutable from worker launch until the last worker has joined.
+    usize            split = 0;
+    u32              ponderId = 0;
+    std::atomic_bool secondarySelected{false};
+
     std::vector<std::unique_ptr<Thread>> threads;
     std::vector<NumaIndex>               boundThreadToNumaNode;
 

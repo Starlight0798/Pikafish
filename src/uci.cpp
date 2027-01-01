@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -117,6 +118,9 @@ void UCIEngine::loop() {
         else if (token == "ponderhit")
             engine.set_ponderhit(false);
 
+        else if (token == "wbponder" || token == "wbponderhit")
+            wbponder(is, token == "wbponderhit");
+
         else if (token == "uci")
         {
             sync_cout << "id name " << engine_info(true) << "\n"
@@ -171,6 +175,43 @@ void UCIEngine::loop() {
                       << sync_endl;
 
     } while (token != "quit" && cli.argc <= 1);  // The command-line arguments are one-shot
+}
+
+// V1 deliberately has a closed grammar. Never feed partial arguments to the
+// permissive standard go parser. Rejection does not terminate a live search.
+void UCIEngine::wbponder(std::istream& is, bool hit) {
+    const auto start = now();
+    std::string token, primary, secondary, branch;
+    u32 id = 0, msBudget = 0;
+    auto word = [&](const char* expected) { return (is >> token) && token == expected; };
+    auto positive = [&](u32& n) {
+        if (!(is >> token))
+            return false;
+        auto end = token.data() + token.size();
+        auto res = std::from_chars(token.data(), end, n);
+        return res.ec == std::errc{} && res.ptr == end && n > 0;
+    };
+    auto reject = [&](const std::string& reason) {
+        sync_cout << "info string " << (hit ? "wbponderhit" : "wbponder") << " id " << id
+                  << " rejected " << reason << sync_endl;
+    };
+    if (!word("id") || !positive(id))
+        return reject("id");
+    if (hit)
+    {
+        if (!word("branch") || !(is >> branch) || (branch != "1" && branch != "2") || (is >> token))
+            return reject("branch");
+        if (!engine.dual_ponderhit(id, branch == "2"))
+            reject("inactive");
+        return;
+    }
+    if (!word("primary") || !(is >> primary) || !word("secondary") || !(is >> secondary)
+        || !word("movetime") || !positive(msBudget) || (is >> token)
+        || primary.size() != 4 || secondary.size() != 4
+        || primary != to_lower(primary) || secondary != to_lower(secondary))
+        return reject("arguments");
+    if (auto reason = engine.dual_ponder(id, primary, secondary, start, msBudget); !reason.empty())
+        reject(reason);
 }
 
 Search::LimitsType UCIEngine::parse_limits(std::istream& is) {
