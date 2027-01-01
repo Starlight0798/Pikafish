@@ -36,6 +36,10 @@ bool Position::sky_chase_legal(Move m, Bitboard existingCheckers) const {
 SkyChaseMap Position::sky_chased(Color c, Bitboard exclude) {
     ensure_check_info();
     SkyChaseMap chase;
+    // When the king moves, an existing line of attack freed only by
+    // unpinning its attacker is not a new chase (3eb43a6c). Ignore pins
+    // only in this before-map, never for actual captures or recaptures.
+    const bool kingBaseline = bool(exclude & pieces(c, KING));
     Bitboard checkUs = st->checkersBB;
     Bitboard checkThem = checkers_to(sideToMove, king_square(~sideToMove));
     if (c != sideToMove)
@@ -52,7 +56,7 @@ SkyChaseMap Position::sky_chased(Color c, Bitboard exclude) {
         PieceType attackerType = type_of(piece_on(from));
         Bitboard  attacks = attacks_bb(attackerType, from, pieces());
 
-        if (blockers_for_king(sideToMove) & from)
+        if (!kingBaseline && (blockers_for_king(sideToMove) & from))
             attacks &= pinners(~sideToMove) & ~pieces(KING);
         else
             attacks &= (pieces(~sideToMove) ^ pieces(~sideToMove, KING, PAWN))
@@ -62,13 +66,12 @@ SkyChaseMap Position::sky_chased(Color c, Bitboard exclude) {
         {
             Square to = pop_lsb(attacks);
             Move   m(from, to);
-            if (!sky_chase_legal(m, checkUs))
+            if (!kingBaseline && !sky_chase_legal(m, checkUs))
                 continue;
 
             const PieceType victimType = type_of(piece_on(to));
-            if (((attackerType == KNIGHT || attackerType == CANNON) && victimType == ROOK)
-                || ((attackerType == ADVISOR || attackerType == BISHOP)
-                    && (victimType == ROOK || victimType == KNIGHT || victimType == CANNON)))
+            // Only a rook can be chased regardless of a legal recapture.
+            if (victimType == ROOK && attackerType != ROOK)
             {
                 chase.add(idBoard[to], attackerId);
                 continue;
@@ -172,9 +175,16 @@ SkyMove Position::sky_classify_and_rewind(StateInfo* before) {
     {
         if (checkers())
             kind = type_of(moved_piece(m)) == KING ? SkyMove::Idle : SkyMove::Evasion;
+        else if (!after.victims())
+            kind = SkyMove::Idle;
+        else if (after.exact_diff(sky_chased(mover, square_bb(m.from_sq()))).victims())
+            kind = SkyMove::Chase;
+        // Restoring the pin distinguishes an unpin from a genuinely quiet
+        // king move for fivefold repetition (3f805e0d, 29af7627).
+        else if (type_of(moved_piece(m)) == KING && after.exact_diff(sky_chased(mover)).victims())
+            kind = SkyMove::Unpin;
         else
-            kind = after.exact_diff(sky_chased(mover, square_bb(m.from_sq()))).victims()
-                   ? SkyMove::Chase : SkyMove::Idle;
+            kind = SkyMove::Idle;
     }
     return kind;
 }
@@ -267,7 +277,7 @@ SkyStreak Position::sky_streak(int parity) {
                 commonCheckers = pure ? u16(commonCheckers & ids) : ids;
         }
         const SkyMove kind = sky_classify_and_rewind(before);
-        if (kind == SkyMove::Idle || (kind == SkyMove::Kill && checkers()))
+        if (kind == SkyMove::Idle || kind == SkyMove::Unpin || (kind == SkyMove::Kill && checkers()))
             break;
         if (kind == SkyMove::Evasion)
         {

@@ -145,6 +145,34 @@ def run(engine):
                 assert best(fen, history, risky + " " + safe) == safe, history
                 assert best(fen, history) not in risky.split() + ["(none)"], history
 
+            # Actual continuations: a defended cannon is not chased by a
+            # bishop (45916342, e03033ae), and moving the king off the pin
+            # does not restart an existing bishop attack (3eb43a6c).
+            for fen, history, played in [
+                ("4ka3/9/C2Rb4/p3p4/6n2/9/P6r1/5A3/4A4/2B1K1B2 b - - 0 37",
+                 "e7c5 a7a8 h3h0 c0e2 h0h8 a8a9 h8a8 a9c9 a8c8 c9a9 c8a8 a9b9", "a8b8"),
+                ("r1bakabr1/4c4/1Cn2C2n/p1N1p4/6p1p/2P6/P3P1P1P/4B1Nc1/9/1RBAKA1R1 b - - 0 11",
+                 "e8b8 b7a7 b8g8 a7b7 g8b8 b7a7 b8g8 a7b7 h2h6 c4c5 g8b8 b7a7", "b8g8"),
+                ("1n2kab2/4a4/4b4/9/2R6/4C4/1r2p4/4B4/9/3AKAB2 b - - 0 32",
+                 "e9d9 c5c6 b3d3 f0e1 d3d4 e4e5 d4d5 e5e4 d5e5 e4a4 e5a5 a4e4", "a5e5"),
+            ]:
+                assert best(fen, history, played) == played, history
+
+            # 3f805e0d and 29af7627: returning by unpinning is not quiet.
+            # At the fifth occurrence the search must include a reply, not
+            # terminate in a draw. Do not assume any specific evaluation.
+            for fen, cycle in [
+                ("3k5/4a4/3a5/4c4/9/4C1cN1/5p3/B3B4/4A4/5K3 w - - 0 76", "e4d4 d9e9 d4e4 e9d9 "),
+                ("3c1k3/4a4/9/5N3/3N5/1p3n3/9/3A5/4K4/3A5 b - - 0 89", "d9e9 e1d1 e9d9 d1e1 "),
+            ]:
+                prefix, last = (cycle * 4).strip().rsplit(" ", 1)
+                send("ucinewgame")
+                send("position fen " + fen + " moves " + prefix)
+                send("go depth 2 searchmoves " + last)
+                info = wait_for("info depth 2 ")
+                assert " pv " + last + " " in info, info
+                assert wait_for("bestmove ").split()[1] == last
+
             # 24195f97: unlike six uninterrupted kills, these include two
             # king evasions. The following cannon move was actually played.
             fen = "3ak4/4a4/9/p3R3p/9/1p7/PC2c4/5A2B/4K4/3A3r1 w - - 4 42"

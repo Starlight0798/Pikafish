@@ -39,7 +39,7 @@ struct SkyChaseMap {
 
 // The trial notice (2026-12-25) orders check > mate threat > chase.
 // Non-king blocks preserve a chase without advancing it.
-enum class SkyMove : u8 { Unknown, Idle, Check, Kill, Chase, Evasion };
+enum class SkyMove : u8 { Unknown, Idle, Check, Kill, Chase, Evasion, Unpin };
 
 // The TT key includes all three restrictions: general bans, actual
 // checkers, and mixed bans that apply only to the continuing mover.
