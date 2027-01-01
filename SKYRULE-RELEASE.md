@@ -22,7 +22,7 @@ python tests/verify_release.py src/pikafish-win-x86-64-avx2/pikafish.exe \
 
 1. 在 `perf/pluto/m4-profile` 分支把 `[skyrule-trial]` 写入本次推送的最后一条提交说明，即可触发双平台试构建。包名日期取提交日期。无需先合并到默认分支，普通分支推送不执行构建。工作流进入默认分支后，也可在 GitHub 手动运行 `Native SkyRule release`，选择要试跑的分支，输入 `skyrule-YYYY.MM.DD`（例如 `skyrule-2026.12.30`）。以上两种试跑只生成 Actions 制品，不发 Release。
 2. 正式发布：确认提交、权重和发布权限，使用未占用的日期标签 `git tag skyrule-YYYY.MM.DD <commit>`，再 `git push origin skyrule-YYYY.MM.DD`。推送标签会自动创建公开或仓库可见的正式 Release，取决于仓库可见性。不要移动已发布标签。建议在 GitHub 保护 `skyrule-*` 标签，只允许可信维护者推送。
-3. 两个原生 job 分别构建并执行 `python tests/verify_release.py ENGINE --starts 100 --report FILE`。检查 UCI 启动和退出、1/2/4/8 线程和 16/64/256/512 MiB Hash、切换局面、合法走法、停止搜索、`tests/sky_chase.py` 及 `bench 32 1 13 default depth`（2,284,296 节点）。`--smoke` 或启动次数不足不能用于发布。修改搜索或规则后若节点数有意变化，必须先审核，更新验收脚本、打包脚本、工作台导入器及其测试，不能直接把实测值当期望值。
+3. 两个原生 job 分别构建并执行 `python tests/verify_release.py ENGINE --starts 100 --report FILE`。检查 UCI 启动和退出、1/2/4/8 线程和 16/64/256/512 MiB Hash、切换局面、合法走法、停止搜索、`tests/sky_chase.py` 及 `bench 32 1 13 default depth`（2,440,046 节点）。`--smoke` 或启动次数不足不能用于发布。修改搜索或规则后若节点数有意变化，必须先审核，更新验收脚本、打包脚本、工作台导入器及其测试，不能直接把实测值当期望值。
 4. 两端都通过后，Linux 仅做汇总，不执行引擎。`python3 scripts/package-release.py inputs dist skyrule-YYYY.MM.DD`（Python 3.11+）接收 `inputs/macos-arm64/`、`inputs/windows-x86-64-avx2/` 两个原生制品，检查报告、引擎身份、编译参数和文件哈希。输出 `Pikafish-PGO-SkyRule-YYYYMMDD.tar.gz`，含两端引擎、NNUE、验收报告、GPL、作者、同提交源码、复建说明、`build-info.json`、`SHA256SUMS`。源码包复建方法见随包 `SOURCE.md`。单测：`python3 tests/test_package_release.py`。
 5. 从可信 Actions 运行摘要记录外层归档哈希和 **SHA256SUMS 文件本身的 SHA-256**。验证归档后解压，在工作台仓库先运行 `node scripts/import-skyrule-release.mjs DIR --sha256 PIN`，检查通过后加 `--apply`，其中 `DIR` 是直接包含 `SHA256SUMS` 的目录，`PIN` 是后者的哈希。复核两端清单、许可、资源映射后再打包。
 6. 在两台目标机各用对应版本工作台仓库执行 `node scripts/smoke-skyrule-engine.mjs ENGINE_DIR --starts 100`，`ENGINE_DIR` 指最终安装或解包后的 `engines/pikafish-rules`。在 Mac 上交叉打包 Windows 应用时，不能把 Mac 的打包成功当作 Windows 真机验收。完整流程见工作台 README。
@@ -30,6 +30,8 @@ python tests/verify_release.py src/pikafish-win-x86-64-avx2/pikafish.exe \
 ## 节点签名变更
 
 2026-12-31 同网、单线程、macOS arm64 对照：`f7200690` 原版为 2,389,347 节点；只修正移动攻击子持续捉同一子的分类后为 2,284,296。加上将捉计数修正后，49 个局面的定深节点、分数、PV 和最佳着法均与仅改捉子分类的版本一致，PGO 复测相同。两个原生平台仍须各自通过完整验收。
+
+2027-01-01 同网、单线程、macOS arm64 PGO 对照：`83316edd` 为 2,284,296 节点；仅排除应将带杀后为 2,237,449；再修正非帅应将保留捉子次数后为 2,440,046。加入将捉、将杀独立计数及候选走子身份限制后仍为 2,440,046，49 个局面的定深节点、分数、PV 和最佳着法均与应将修正版相同。与 `83316edd` 相比，首个节点差异在第 8 个局面。此对照不代替双平台原生验收。
 
 ## Windows 默认配置依据
 

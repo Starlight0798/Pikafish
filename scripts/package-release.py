@@ -49,7 +49,7 @@ def verify_native(folder, platform, engine_name):
     if not (report['passed'] is True and report['mode'] == 'full'
             and report['starts'] == report['requested_starts'] >= 100
             and report['engine_name'] == engine_name and report['sky_chase'] is True
-            and report['nodes'] == 2284296 and report['nps'] > 0
+            and report['nodes'] == 2440046 and report['nps'] > 0
             and report['sha256'] == digest(folder / binary)
             and report['nnue_sha256'] == NNUE == digest(folder / 'pikafish.nnue')):
         raise ValueError(f'{platform}: verification failed or stale report')

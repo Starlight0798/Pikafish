@@ -46,7 +46,7 @@ class PackageTest(unittest.TestCase):
             compiler = 'Apple clang version 21' if platform.startswith('macos') else 'g++.exe 11.2.0'
             (folder / 'compiler.txt').write_text(compiler)
             report = dict(passed=True, mode='full', starts=100, requested_starts=100, sky_chase=True,
-                          engine_name=f'Pikafish dev-{date}-{commit[:8]}', nodes=2284296, nps=100,
+                          engine_name=f'Pikafish dev-{date}-{commit[:8]}', nodes=2440046, nps=100,
                           sha256=package.digest(folder / binary), nnue_sha256=package.NNUE)
             (folder / 'verification.json').write_text(json.dumps(report))
 

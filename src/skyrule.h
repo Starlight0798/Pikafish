@@ -38,21 +38,23 @@ struct SkyChaseMap {
 };
 
 // The trial notice (2026-12-25) orders check > mate threat > chase.
-// An evading chase is marked, but does not advance the streak.
-enum class SkyMove : u8 { Unknown, Idle, Check, Kill, Chase, EvadingChase };
+// Non-king blocks preserve a chase without advancing it.
+enum class SkyMove : u8 { Unknown, Idle, Check, Kill, Chase, Evasion };
 
-// Low bits select the rule. For a piece-specific check ban, the upper
-// bits identify checkers by current square order (also part of the TT key).
+// The TT key includes all three restrictions: general bans, actual
+// checkers, and mixed bans that apply only to the continuing mover.
 enum SkyLimit : u32 {
     SkyNone = 0, SkyCheck = 1, SkyKill = 2, SkyChase = 4,
     SkyMixed = SkyCheck | SkyKill | SkyChase, SkyDraw = 8, SkyUnknown = 16
 };
 
-constexpr int SkyCheckerShift = 8;
+constexpr int SkySingleShift = 5;  // Three kinds restricted to one mover
+constexpr int SkyCheckerShift = 8; // Sixteen actual checker bits
+constexpr int SkyMoverShift = 24;  // Four-bit mover ID in square order
 
 struct SkyStreak {
     SkyLimit pure = SkyNone;
-    bool mixed = false;
+    SkyLimit mixed = SkyNone;
     bool sixChecks = false;
 };
 

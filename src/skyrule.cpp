@@ -164,17 +164,17 @@ SkyMove Position::sky_classify_and_rewind(StateInfo* before) {
     if (kind == SkyMove::Unknown && sky_mate_threat())
         kind = SkyMove::Kill;
     SkyChaseMap after;
-    if (kind == SkyMove::Unknown)
+    if (kind == SkyMove::Unknown && !before->checkersBB)
         after = sky_chased(mover);
     undo_move(m, NO_PIECE);
     st = before;
     if (kind == SkyMove::Unknown)
     {
-        if ((checkers() && type_of(moved_piece(m)) == KING)
-            || !after.exact_diff(sky_chased(mover, square_bb(m.from_sq()))).victims())
-            kind = SkyMove::Idle;
+        if (checkers())
+            kind = type_of(moved_piece(m)) == KING ? SkyMove::Idle : SkyMove::Evasion;
         else
-            kind = checkers() ? SkyMove::EvadingChase : SkyMove::Chase;
+            kind = after.exact_diff(sky_chased(mover, square_bb(m.from_sq()))).victims()
+                   ? SkyMove::Chase : SkyMove::Idle;
     }
     return kind;
 }
@@ -236,12 +236,13 @@ SkyStreak Position::sky_streak(int parity) {
     std::byte saved[offsetof(Position, filter)];
     std::memcpy(saved, (const void*) this, sizeof(saved));
     sky_init_ids();
-    int count = 0, pure = 0;
-    u16 movers = 0, checkersSeen = 0, commonCheckers = 0;
-    bool hasKill = false, checkChase = false;
+    int pure = 0, jc = 0, jk = 0;
+    u16 jcMovers = 0, jkMovers = 0, checkersSeen = 0, commonCheckers = 0;
+    bool pureOpen = true, jcOpen = true, jkOpen = true, chaseOnly = false;
+    bool hasChase = false, hasKill = false;
     SkyMove last = SkyMove::Unknown;
     SkyStreak streak;
-    for (int d = 0; d < window; ++d)
+    for (int d = 0; d < window && (pureOpen || jcOpen || jkOpen); ++d)
     {
         const Move m = st->move;
         StateInfo* before = &previous(d + 1);
@@ -252,7 +253,7 @@ SkyStreak Position::sky_streak(int parity) {
             continue;
         }
         const u16 moved = u16(1u << idBoard[m.to_sq()]);
-        if (st->skyMove == SkyMove::Check && (!count || (pure == count && last == SkyMove::Check)))
+        if (st->skyMove == SkyMove::Check && pureOpen && (!pure || last == SkyMove::Check))
         {
             // A double check advances both checkers. Intersect just the
             // newest six, even when an older check came from a third piece.
@@ -265,25 +266,43 @@ SkyStreak Position::sky_streak(int parity) {
                 commonCheckers = pure ? u16(commonCheckers & ids) : ids;
         }
         const SkyMove kind = sky_classify_and_rewind(before);
-        if (kind == SkyMove::Idle)
+        if (kind == SkyMove::Idle || (kind == SkyMove::Kill && checkers()))
             break;
-        if (kind == SkyMove::EvadingChase)
-            continue;
-        // The first kill encountered ends the check/chase suffix (e396a863).
-        // Count all its movers, not just those in the last twelve moves. Keep
-        // scanning for longer mixed runs which include kills (86deddaa).
-        if (!hasKill && kind == SkyMove::Kill)
+        if (kind == SkyMove::Evasion)
         {
-            checkChase = count >= 12 && pure < count && !(movers & (movers - 1));
-            hasKill = true;
+            // A block can carry chases across it, but not older checks.
+            chaseOnly = true;
+            jkOpen = false;
+            if (last == SkyMove::Unknown)
+                last = SkyMove::Chase;
+            else if (last != SkyMove::Chase)
+                pureOpen = false;
+            continue;
         }
-        if (!count)
+        // Independent check/chase and check/kill counters (750010ac,
+        // 34830620). A chase is a mover but not a check/kill turn.
+        if (kind == SkyMove::Kill || (chaseOnly && kind == SkyMove::Check))
+            jcOpen = false;
+        if (jcOpen)
+        {
+            jcMovers |= moved;
+            hasChase |= kind == SkyMove::Chase;
+            jcOpen = ++jc < 18;
+        }
+        if (jkOpen)
+        {
+            jkMovers |= moved;
+            hasKill |= kind == SkyMove::Kill;
+            if (kind != SkyMove::Chase)
+                jkOpen = ++jk < 18;
+        }
+        if (last == SkyMove::Unknown)
             last = kind;
-        if (count == pure && kind == last)
-            ++pure;
-        movers |= moved;
-        ++count;
-        if (count >= 18 || (count < 6 && count + (window - d - 1) / 2 < 6))
+        if (last != kind)
+            pureOpen = false;
+        if (pureOpen)
+            pureOpen = ++pure < 18;
+        if (std::max({pure, jc, jk}) + (window - d - 1) / 2 < 6)
             break;
     }
     // Trial assumptions: six pure threats; count actual moving pieces for
@@ -300,8 +319,17 @@ SkyStreak Position::sky_streak(int parity) {
         streak.pure = SkyKill;
     if (last == SkyMove::Chase && pure >= 6)
         streak.pure = SkyChase;
-    streak.mixed = checkChase || count >= 18
-                || (count != pure && count >= 12 && !(movers & (movers - 1)));
+    // At twelve turns the proposed mover must also be the same piece.
+    // Both live suffixes share their newest mover, so one ID suffices.
+    const auto mixed = [](int n, u16 movers, u32 kinds) -> u32 {
+        if (n >= 18)
+            return kinds;
+        if (n >= 12 && !(movers & (movers - 1)))
+            return (kinds << SkySingleShift) | (u32(lsb(u64(movers))) << SkyMoverShift);
+        return 0;
+    };
+    streak.mixed = SkyLimit(mixed(jc, jcMovers, SkyChase | (hasChase ? SkyCheck : SkyNone))
+                          | mixed(jk, jkMovers, SkyKill | (hasKill ? SkyCheck : SkyNone)));
     std::memcpy((void*) this, saved, sizeof(saved));
     st = &stateInfos[stateIdx];
     return streak;
@@ -317,7 +345,8 @@ SkyLimit Position::sky_compute_limit() {
                 && (theirs.pure == SkyKill || theirs.pure == SkyChase)))
             return SkyDraw;
     }
-    const auto ours = streak.mixed ? SkyMixed : streak.pure;
+    const auto pure = (streak.mixed & SkyCheck) && (streak.pure & SkyCheck) ? SkyNone : streak.pure;
+    const auto ours = SkyLimit(streak.mixed | pure);
     if (!ours)
         return SkyNone;
     // Require a deviation only if the board permits it, before applying
@@ -332,24 +361,28 @@ bool Position::sky_forbidden(Move m, SkyLimit limit) {
     if (!limit || limit == SkyDraw || capture(m))
         return false;
     const bool check = gives_check(m);
-    if (check ? !(limit & SkyCheck) : !(limit & (SkyKill | SkyChase)))
+    const u32 relevant = check ? u32(SkyCheck) : u32(SkyKill | SkyChase);
+    const u32 single   = (limit >> SkySingleShift) & relevant;
+    const Color us     = sideToMove;
+    if ((!check && checkers()) || (!(limit & relevant) && !single))
         return false;
-    const Color us = sideToMove;
-    const bool evasion = bool(checkers());
-    const u16 limited = u16(limit >> SkyCheckerShift);
-    SkyChaseMap before;
-    if (limited || (!check && !evasion && (limit & SkyChase)))
-    {
-        // Rebuild the same square-order IDs as at entry to sky_streak.
-        // A discovered checker stays in place; a moving one keeps its ID.
+    const u16 limited = check ? u16(limit >> SkyCheckerShift) : 0;
+    if (single || limited || (!check && (limit & SkyChase)))
         sky_init_ids();
-        if (!check)
-            before = sky_chased(us, square_bb(m.from_sq()));
+    const u32 same = single && u32(idBoard[m.from_sq()]) == (limit >> SkyMoverShift) ? single : 0;
+    if (!((limit | same) & relevant))
+        return false;
+    SkyChaseMap before;
+    if (limited && !same)
+        idBoard[m.to_sq()] = idBoard[m.from_sq()];
+    if (!check && ((limit | same) & SkyChase))
+    {
+        before = sky_chased(us, square_bb(m.from_sq()));
         idBoard[m.to_sq()] = idBoard[m.from_sq()];
     }
     do_move(m);
     bool forbidden = check;
-    if (limited)
+    if (limited && !same)
     {
         forbidden = false;
         Bitboard checks = checkers();
@@ -357,8 +390,8 @@ bool Position::sky_forbidden(Move m, SkyLimit limit) {
             forbidden = limited & (1u << idBoard[pop_lsb(checks)]);
     }
     else if (!check)
-        forbidden = sky_mate_threat() ? bool(limit & SkyKill)
-                  : !evasion && (limit & SkyChase) && sky_chased(us).exact_diff(before).victims();
+        forbidden = sky_mate_threat() ? bool((limit | same) & SkyKill)
+                  : ((limit | same) & SkyChase) && sky_chased(us).exact_diff(before).victims();
     if (forbidden && !MoveList<ALL>(*this).size())
         forbidden = false;  // Checkmate or stalemate wins immediately.
     undo_move(m);

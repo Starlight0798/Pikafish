@@ -40,7 +40,7 @@ CASES = [
      "h5h3 i3i5 i6h8 f7g7 h3h5 i5i3 h8i6 g7f7 h5h3 i3i5 i6h8 f7g7",
      "h3h5", "h3h2"),
     ("3ak4/4a4/9/p3R3p/9/1p7/PC2c4/5A2B/4K4/3A3r1 w - - 4 42",
-     "b3c3 b4c4 c3b3 c4b4 b3c3 h0h1 e1e0 b4c4 c3b3 h1h0 e0e1 c4b4",
+     "b3c3 b4c4 c3b3 c4b4 " * 3,
      "b3c3", "e6e7"),
     ("2bak4/1c7/b2a5/1CN3P1P/9/9/2n6/3A1A3/9/3K5 b - - 46 85",
      "c3b1 d0d1 b1c3 d1d0 " * 3, "c3b1 c3e2", "b8b7"),
@@ -61,6 +61,30 @@ CASES = [
     ("2bk5/6P2/b4a3/2r6/9/9/4R4/9/4A4/4K4 w - - 0 154",
      "e1d2 c6c0 e0e1 c0c1 e1e2 c1c8 e3e9 d9d8 e9e7 d8d9 " + "e7e9 d9d8 e9e7 d8d9 " * 5,
      "e7e9 e7b7", "e7e8"),
+    # Non-king blocks preserve chases without adding one (71a39d22, ed2c700e).
+    ("2bak4/4a4/9/p4P2p/2C6/9/Pcp5P/4R4/4A4/4KABr1 b - - 0 38",
+     "h0h5 c5c6 h5f5 f6g6 b3b6 c6e6 c9e7 g6g7 b6b7 e6c6 f5c5 c6b6 c5c6 b6b4", "c6c4", "e9f9"),
+    ("2ba1kbn1/9/2cN1a3/p3R3p/3nC1p2/4r4/P5P1P/4B4/4A4/2BAK4 b - - 0 24",
+     "f7e8 e6f6 e8f7 f6e6 " * 6, "f7e8", "c9a7"),
+    # 9210abdd: a block in a multi-piece check/chase sequence.
+    ("3ak1b2/2c6/3ab4/9/r7p/C4R3/9/3AB4/9/3AK4 b - - 0 59",
+     "a5e5 a4a2 e5a5 e2c0 a5c5 c0e2 c5c2 a2a9 e7c9 d0e1 c2a2 a9a4 a2a0 e1d0 c8c0 d0e1 c0c2 e1d0 "
+     "c2c0 d0e1 c0c6 e1d0 c6c0 d0e1 c0c1 e1d0 c1c0 d0e1 c0c8 e1d0 a0a2 d0e1 a2a0 e1d0 c8c0 d0e1 c0c8 e1d0",
+     "c8c0", "c9a7"),
+    # 750010ac: four chases do not add four check/kill turns.
+    ("4k4/9/4Na3/9/4c1r2/4R4/9/4B4/4A2p1/4KA3 w - - 0 89",
+     "e7c8 e9f9 c8e7 f9e9 " * 2 + "e4f4 g5g8 f4h4 g8g6 " + "e7c8 e9f9 c8e7 f9e9 " * 2
+     + "h4h5 g6e6 e7c8 e9d9 h5h4 d9d8 " + "h4d4 d8e8 d4h4 e8d8 " * 4 + "h4d4 d8e8", "d4h4", "c8a9"),
+    # 34830620: a single rook resumes after a chase, not after an evasive kill.
+    ("3ak1b2/9/3ab4/p3C3p/5R3/2P1c1p2/cr6P/4B3N/4A1C2/4KAB2 b - - 0 36",
+     "d9e8 e0d0 b3d3 d0e0 d3c3 e0d0 c3d3 d0e0 d3c3 e0d0 c3d3 d0e0 d3b3 e0d0 "
+     "b3b0 d0d1 b0b1 d1d0 b1b0 d0d1 b0b6 e6e5 b6b1 d1d0 b1b0 d0d1 b0b1 d1d0", "b1b0", "e9d9"),
+    # 42ecb200: same knight threatens mate after twelve alternating checks.
+    ("2ba1a3/C3k4/3Nc4/9/6n2/P4R3/4P4/3AB4/4Kc2r/2BA5 w - - 0 49",
+     "d7b8 e8e9 b8d7 e9e8 " * 6, "d7b6", "a8a9"),
+    # 24461aaa: switching mover to the cannon is legal.
+    ("5k3/9/1c1N5/9/5Cb2/2B6/9/3AB4/4A2n1/4K4 w - - 0 62",
+     "d7f6 f9e9 f6d7 e9f9 " * 6, "d7f6", "f5f1"),
     # Server-rejected seventh checks (32761ab4, efee98f1, 8f1a9218).
     # Moving the rook can give a discovered cannon check or a double check.
     ("C3k1b2/4a4/4ba3/1R6p/2pn5/9/2r2n2P/4BN3/4A4/3AK1B2 w - - 0 57",
@@ -120,6 +144,17 @@ def run(engine):
                 assert best(fen, history, risky) == "(none)", history
                 assert best(fen, history, risky + " " + safe) == safe, history
                 assert best(fen, history) not in risky.split() + ["(none)"], history
+
+            # 24195f97: unlike six uninterrupted kills, these include two
+            # king evasions. The following cannon move was actually played.
+            fen = "3ak4/4a4/9/p3R3p/9/1p7/PC2c4/5A2B/4K4/3A3r1 w - - 4 42"
+            history = "b3c3 b4c4 c3b3 c4b4 b3c3 h0h1 e1e0 b4c4 c3b3 h1h0 e0e1 c4b4"
+            assert best(fen, history, "b3c3") == "b3c3"
+            # abb01402: the bishop block doesn't carry earlier checks.
+            fen = "3k2C2/4a3c/2R2a3/9/9/4c3C/2pr4P/3AB4/4A4/2B1K4 w - - 0 59"
+            history = ("c7c9 d9d8 c9c8 d8d9 c8c9 d9d8 g9g8 e8d7 c9c8 d8d9 c8c9 d9d8 c9c8 d8d9 c8c4 e4e6 "
+                       "i4d4 d9e9 c4c9 e9e8 d4e4 e6b6 c9c8 e8e9 c8c9 e9e8 c9c6 b6b0 c0a2 e8e9 c6e6 e9f9 e4f4 f7e8 e6f6 f9e9 f4e4 e8f7")
+            assert best(fen, history, "f6e6") == "f6e6"
 
             # Identical boards, but only the full uninterrupted streak is limited.
             fen, history, _, _ = CASES[1]
