@@ -118,6 +118,9 @@ void UCIEngine::loop() {
         else if (token == "ponderhit")
             engine.set_ponderhit(false);
 
+        else if (token == "wbsingle" || token == "wbmiss")
+            wbsearch(is, token == "wbmiss");
+
         else if (token == "wbponder" || token == "wbponderhit")
             wbponder(is, token == "wbponderhit");
 
@@ -212,6 +215,66 @@ void UCIEngine::wbponder(std::istream& is, bool hit) {
         return reject("arguments");
     if (auto reason = engine.dual_ponder(id, primary, secondary, start, msBudget); !reason.empty())
         reject(reason);
+}
+
+// A miss is a transaction: parse the entire command before touching the
+// active search. Unlike normal UCI, reject unknown or repeated fields.
+void UCIEngine::wbsearch(std::istream& is, bool miss) {
+    Search::LimitsType limits;
+    limits.startTime = now();
+    std::string token, moveName;
+    u32 id = 0;
+    auto reject = [&](const std::string& reason) {
+        sync_cout << "info string " << (miss ? "wbmiss" : "wbsingle") << " id " << id
+                  << " rejected " << reason << sync_endl;
+    };
+    auto word = [&](const char* expected) { return (is >> token) && token == expected; };
+    auto number = [&](auto& dst) {
+        if (!(is >> token) || token.front() < '0' || token.front() > '9')
+            return false;
+        auto end = token.data() + token.size();
+        auto res = std::from_chars(token.data(), end, dst);
+        return res.ec == std::errc{} && res.ptr == end && dst > 0;
+    };
+    if (!word("id") || !number(id))
+        return reject("id");
+    if (!word(miss ? "actual" : "primary") || !(is >> moveName) || moveName.size() != 4
+        || !word("go"))
+        return reject("arguments");
+    while (is >> token)
+    {
+        auto once = [&](auto& value) { return !value && number(value); };
+        auto time = [&](TimePoint& value) { return once(value) && value <= 0xffffffffLL; };
+        if (token == "infinite" && !limits.infinite)
+            limits.infinite = 1;
+        else if (token == "depth" && once(limits.depth) && limits.depth < MAX_PLY)
+            continue;
+        else if (token == "nodes" && once(limits.nodes))
+            continue;
+        else if (token == "movetime" && time(limits.movetime))
+            continue;
+        else if (token == "wtime" && time(limits.time[WHITE]))
+            continue;
+        else if (token == "btime" && time(limits.time[BLACK]))
+            continue;
+        else if (token == "winc" && time(limits.inc[WHITE]))
+            continue;
+        else if (token == "binc" && time(limits.inc[BLACK]))
+            continue;
+        else if (token == "movestogo" && once(limits.movestogo))
+            continue;
+        else
+            return reject("limits");
+    }
+    const bool timed = limits.use_time_management();
+    const bool bounded = timed || limits.movetime || limits.nodes || limits.depth;
+    if (bool(limits.infinite) == bounded
+        || (!timed && (limits.inc[WHITE] || limits.inc[BLACK] || limits.movestogo)))
+        return reject("limits");
+    auto error = miss ? engine.ponder_miss(id, moveName, limits)
+                      : engine.single_ponder(id, moveName, limits);
+    if (!error.empty())
+        reject(error);
 }
 
 Search::LimitsType UCIEngine::parse_limits(std::istream& is) {

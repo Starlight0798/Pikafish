@@ -113,6 +113,7 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
       "Ponder", Option(false));
 
     options.add("WB_DualPonderV1", Option(false));
+    options.add("WB_AtomicMissV1", Option(false));
 
     options.add(  //
       "MultiPV", Option(1, 1, MAX_MOVES));
@@ -153,21 +154,55 @@ void Engine::go(Search::LimitsType& limits) {
       !limits.infinite
       && (limits.depth || limits.nodes || limits.movetime || limits.time[pos.side_to_move()]);
 
+    arm_ponder(limits);
     threads.start_thinking(pos, limits);
+}
+
+// Only the command thread reads this snapshot. Workers mutate their own
+// limits during time management, so never infer a deadline from a worker.
+void Engine::arm_ponder(const Search::LimitsType& l) {
+    ponderStart  = l.ponderMode ? l.startTime : 0;
+    ponderBudget = l.ponderMode && l.movetime > 0 && !l.infinite && !l.use_time_management()
+                      && !l.depth && !l.nodes && !l.mate && !l.npmsec && !options["nodestime"]
+                   ? l.movetime : 0;
+    threads.main_manager()->fastHit = ponderBudget != 0;
+}
+
+void Engine::promote_ponder() {
+    // Branch selection must precede both stop and release of the ponder wait.
+    if (ponderBudget && now() - ponderStart >= ponderBudget && threads.selected_ready())
+        threads.stop = true;
+    threads.main_manager()->ponder = false;
 }
 
 std::string Engine::dual_ponder(u32 id, const std::string& primary, const std::string& secondary,
                                 TimePoint start, TimePoint movetime) {
     if (!options["WB_DualPonderV1"] || !options["Ponder"])
         return "disabled";
+    if (threads.size() < 4)
+        return "threads";
+    if (primary == secondary || secondary.empty() || movetime <= 0)
+        return "invalid-pair";
+    Search::LimitsType limits;
+    limits.startTime = start;
+    limits.movetime  = movetime;
+    return start_ponder(id, primary, secondary, limits);
+}
+
+std::string Engine::single_ponder(u32 id, const std::string& primary, Search::LimitsType limits) {
+    if (!options["WB_AtomicMissV1"] || !options["Ponder"])
+        return "disabled";
+    return start_ponder(id, primary, {}, limits);
+}
+
+std::string Engine::start_ponder(u32 id, const std::string& primary, const std::string& secondary,
+                                 Search::LimitsType limits) {
     if (id <= lastPonderId)
         return "stale-id";
     if (pendingPonderId || (threads.main_thread()->busy() && !threads.stop))
         return "busy";
-    if (threads.size() < 4)
-        return "threads";
-    if (primary == secondary || movetime <= 0)
-        return "invalid-pair";
+    if (limits.use_time_management() && !limits.time[~pos.side_to_move()])
+        return "clock";
 
     wait_for_search_finished();
     Value result;
@@ -193,36 +228,89 @@ std::string Engine::dual_ponder(u32 id, const std::string& primary, const std::s
     auto first = branch(primary);
     if (!first)
         return "primary";
-    auto second = branch(secondary);
-    if (!second)
+    auto second = secondary.empty() ? nullptr : branch(secondary);
+    if (!secondary.empty() && !second)
         return "secondary";
 
     verify_network();
-    Search::LimitsType limits;
-    limits.startTime  = start;
-    limits.movetime   = movetime;
     limits.ponderMode = true;
-    pendingPonderId   = id;
+    arm_ponder(limits);
+    auto& manager = *threads.main_manager();
+    ponderClock = {manager.tm, manager.originalTimeAdjust, manager.previousTimeReduction,
+                   manager.iterValue};
+    pendingPonderId = id;
     if (!threads.start_thinking(*first, limits, second.get(), id))
     {
         pendingPonderId = 0;
         return "no-reply";
     }
-    dirty = searchIsBounded = true;
+    dirty = true;
+    searchIsBounded = !limits.infinite;
     lastPonderId = id;
+    predictedFirst = primary;
+    predictedSecond = secondary;
+    return {};
+}
+
+std::string Engine::ponder_miss(u32 id, const std::string& actual, Search::LimitsType limits) {
+    if (!options["WB_AtomicMissV1"] || !options["Ponder"])
+        return "disabled";
+    if (!id || pendingPonderId != id)
+        return "inactive";
+    if (actual == predictedFirst || actual == predictedSecond)
+        return "predicted";
+    if (limits.use_time_management() && !limits.time[~pos.side_to_move()])
+        return "clock";
+    // pos is still the common parent, including the repetition ring. Validate
+    // before committing: a rejected miss must leave the ponder promotable.
+    auto move = UCIEngine::to_move(pos, actual);
+    if (move == Move::none() || UCIEngine::move(move) != actual)
+        return "illegal";
+    if (auto limit = pos.sky_limit(); limit && pos.sky_forbidden(move, limit))
+        return "forbidden";
+    auto& manager = *threads.main_manager();
+    u64 generation;
+    {
+        // A worker callback may call stop(). Never hold this lock while
+        // joining that worker or while running any engine callbacks.
+        std::lock_guard lock(ponderTransition);
+        if (!pendingPonderId.compare_exchange_strong(id, 0))
+            return "inactive";
+        generation = stopGeneration;
+        manager.discardPonder = true;
+        threads.stop = true;
+    }
+    wait_for_search_finished();
+    manager.discardPonder = manager.ponder = false;
+    searchIsBounded = true;
+    manager.tm = ponderClock.tm;
+    manager.originalTimeAdjust = ponderClock.adjust;
+    manager.previousTimeReduction = ponderClock.reduction;
+    manager.iterValue = ponderClock.scores;
+    pos.do_move(move);
+    sync_cout << "info string wbmiss id " << id << " ready" << sync_endl;
+    go(limits);
+    // A concurrent stop after commitment belongs to the new root, even
+    // when it arrived before start_thinking cleared the previous stop.
+    std::lock_guard lock(ponderTransition);
+    if (generation != stopGeneration)
+        threads.stop = true;
     return {};
 }
 
 bool Engine::dual_ponderhit(u32 id, bool secondary) {
-    if (!id || !pendingPonderId.compare_exchange_strong(id, 0))
+    std::lock_guard lock(ponderTransition);
+    if (!id || predictedSecond.empty() || !pendingPonderId.compare_exchange_strong(id, 0))
         return false;
     if (secondary)
         threads.select_secondary();
-    threads.main_manager()->ponder = false;
+    promote_ponder();
     return true;
 }
 
 void Engine::stop() {
+    std::lock_guard lock(ponderTransition);
+    ++stopGeneration;
     pendingPonderId = 0;
     threads.stop = true;
 }
@@ -332,8 +420,16 @@ void Engine::set_tt_size(usize mb) {
 }
 
 void Engine::set_ponderhit(bool b) {
-    if (!pendingPonderId)
-        threads.main_manager()->ponder = b;
+    std::lock_guard lock(ponderTransition);
+    if (pendingPonderId && !predictedSecond.empty())
+        return;  // A dual root requires an explicit branch and ID.
+    if (b)
+        threads.main_manager()->ponder = true;
+    else if (threads.main_manager()->ponder && !threads.stop)
+    {
+        pendingPonderId = 0;
+        promote_ponder();
+    }
 }
 
 // network related

@@ -246,7 +246,8 @@ class SearchManager {
     Stockfish::TimeManagement tm;
     double                    originalTimeAdjust;
     int                       callsCnt;
-    std::atomic_bool          ponder = false;
+    std::atomic_bool          ponder = false, discardPonder = false;
+    bool                      fastHit = false;
 
     std::array<Value, 4> iterValue;
     double               previousTimeReduction;
@@ -272,6 +273,7 @@ class Worker {
     void start_searching();
 
     bool is_mainthread() const { return threadIdx == 0; }
+    std::atomic_bool firstIterationReady{false};
 
     void ensure_network_replicated();
 

@@ -275,7 +275,8 @@ void Search::Worker::start_searching() {
         main_manager()->updates.onUpdateNoMoves({0, {VALUE_DRAW, rootPos}});
         while (!threads.stop && (main_manager()->ponder || limits.infinite))
         {}
-        main_manager()->updates.onBestmove(UCIEngine::move(rootMoves.front().pv[0]), "");
+        if (!main_manager()->discardPonder)
+            main_manager()->updates.onBestmove(UCIEngine::move(rootMoves.front().pv[0]), "");
         return;
     }
 
@@ -287,7 +288,8 @@ void Search::Worker::start_searching() {
         // Wait for "stop" or "ponderhit" in ponder and infinite mode (see below)
         while (!threads.stop && (main_manager()->ponder || limits.infinite))
         {}
-        main_manager()->updates.onBestmove(UCIEngine::move(Move::none()), "");
+        if (!main_manager()->discardPonder)
+            main_manager()->updates.onBestmove(UCIEngine::move(Move::none()), "");
         return;
     }
 
@@ -309,6 +311,11 @@ void Search::Worker::start_searching() {
 
     // Wait until all threads have finished
     threads.wait_for_search_finished();
+
+    // A miss joins every helper, but must neither publish nor charge the
+    // discarded prediction as the actual move.
+    if (main_manager()->discardPonder)
+        return;
 
     // When playing in 'nodes as time' mode, subtract the searched nodes from
     // the available ones before exiting.
@@ -457,6 +464,9 @@ bool Search::Worker::iterative_deepening() {
                 break;
         }
 
+        if (rootDepth == 1 && !threads.stop)
+            firstIterationReady = true;
+
         const bool forgottenMate = is_decisive(lastBestMoveScore)
                                 && (std::abs(rootMoves[0].score) < std::abs(lastBestMoveScore)
                                     || rootMoves[0].is_inexact());
@@ -544,7 +554,12 @@ bool Search::Worker::iterative_deepening() {
                              * bestMoveInstability * highBestMoveEffort;
 
             if (rootMoves.size() == 1)
-                threads.stop = true;
+            {
+                if (mainThread->ponder)
+                    mainThread->stopOnPonderhit = true;
+                else
+                    threads.stop = true;
+            }
 
             auto elapsedTime = elapsed();
 
@@ -566,7 +581,8 @@ bool Search::Worker::iterative_deepening() {
 
         // Check movetime here as well: extending a tablebase PV takes time but no nodes,
         // so check_time() may notice the limit several iterations late.
-        if (limits.movetime && !mainThread->ponder && elapsed() >= limits.movetime)
+        if (limits.movetime && !mainThread->ponder && elapsed() >= limits.movetime
+            && (!mainThread->fastHit || threads.selected_ready()))
             threads.stop = true;
 
         mainThread->iterValue[iterIdx] = rootMoves[0].score;
@@ -1971,7 +1987,8 @@ void SearchManager::check_time(Search::Worker& worker) {
         return;
 
     if ((worker.limits.use_time_management() && (elapsed > tm.maximum() || stopOnPonderhit))
-        || (worker.limits.movetime && elapsed >= worker.limits.movetime)
+        || (worker.limits.movetime && elapsed >= worker.limits.movetime
+            && (!fastHit || worker.threads.selected_ready()))
         || (worker.limits.nodes && worker.threads.nodes_searched() >= worker.limits.nodes))
         worker.threads.stop = true;
 }

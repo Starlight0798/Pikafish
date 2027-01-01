@@ -24,6 +24,7 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -72,6 +73,8 @@ class Engine {
     std::string dual_ponder(u32 id, const std::string& primary, const std::string& secondary,
                             TimePoint start, TimePoint movetime);
     bool dual_ponderhit(u32 id, bool secondary);
+    std::string single_ponder(u32 id, const std::string& primary, Search::LimitsType limits);
+    std::string ponder_miss(u32 id, const std::string& actual, Search::LimitsType limits);
     // non blocking call to stop searching
     void stop();
 
@@ -144,7 +147,22 @@ class Engine {
     // stop() can run from a worker callback. Only the command thread advances
     // the high-water mark, which survives ucinewgame.
     std::atomic<u32> pendingPonderId{0};
+    std::mutex       ponderTransition;
+    u64              stopGeneration = 0;
+    // The opponent's predicted move must not consume a clock cycle or set
+    // the next search's score/time baseline if that prediction is discarded.
+    struct PonderClock {
+        TimeManagement tm;
+        double adjust, reduction;
+        std::array<Value, 4> scores;
+    } ponderClock;
     u32              lastPonderId = 0;
+    std::string      predictedFirst, predictedSecond;
+    TimePoint        ponderStart = 0, ponderBudget = 0;
+    void arm_ponder(const Search::LimitsType& limits);
+    void promote_ponder();
+    std::string start_ponder(u32 id, const std::string& primary, const std::string& secondary,
+                             Search::LimitsType limits);
 
     Search::SearchManager::UpdateContext  updateContext;
     std::function<void(std::string_view)> onVerifyNetwork;

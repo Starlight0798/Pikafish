@@ -32,6 +32,22 @@ info string wbponder id 1 selected branch 2
 
 示例为 8 线程。两路各自验证天规与终局；共用 TT、常驻线程池与一个计时器，第二路占 `floor(N/4)`。拒绝时返回 `info string wbponder id N rejected 原因`，不启动搜索，也不输出 bestmove。命中第一路用 `branch 1`；标记 `selected branch 2` 之前的进度只属于第一路。错误命中返回 `info string wbponderhit id N rejected 原因`，不改变搜索。未命中用 `stop`，收到唯一的 `bestmove` 后丢弃再重搜；不要在搜索中修改选项。两个平台均运行 `python tests/dual_ponder.py ENGINE` 覆盖普通 UCI、线程重配、禁着、过期指令和取消。
 
+## 可选 UCI 扩展 WB_AtomicMissV1
+
+原生脚本默认使用 [混合 PGO](MIXED-PGO.md)，需 Python 3.8+。普通 `make profile-build` 仍默认为 `bench`。标准 `go ponder movetime` 在命中时若已经耗尽纯步时且选中分支完成首层，可立即收束搜索（FastHit）。不提前截断尚有预算、按钟、节点、定深或无限分析。
+
+`WB_AtomicMissV1` 默认关闭，需与 `Ponder` 一起开启。单路预测与双路共用父局面、完整历史和单调 ID。单路命中仍发送 `ponderhit`。双路命中仍按上节指定分支。仅在收到对应 `ready` 而且实际走子与全部预测不同的情况下发送 `wbmiss`，无需先 `stop`。例如：
+
+```text
+position startpos
+wbsingle id 2 primary b2b9 go movetime 100
+info string wbsingle id 2 ready
+wbmiss id 2 actual h2e2 go depth 10
+info string wbmiss id 2 ready
+```
+
+`go` 后支持正数 `movetime`、`depth`、`nodes`、本方用时及可选的对方用时、增益和剩余步数，或单独 `infinite`。不支持 `searchmoves`、`perft`、重复参数或零值。`wbmiss` 先检查 ID、合法性和 SkyRule，失败返回 `info string wbmiss id N rejected 原因` 并保留原搜索。成功时等待旧线程退出，丢弃旧结果，恢复预测前的计时状态，沿父局面应用实着。只有 `wbmiss ... ready` 之后的 PV 和唯一的 bestmove 属于新局面。未确认时不能直接使用结果。运行 `python tests/atomic_miss.py ENGINE` 验证。
+
 ## 发布流程
 
 1. 在 `perf/pluto/m4-profile` 分支把 `[skyrule-trial]` 写入本次推送的最后一条提交说明，即可触发双平台试构建。包名日期取提交日期。无需先合并到默认分支，普通分支推送不执行构建。工作流进入默认分支后，也可在 GitHub 手动运行 `Native SkyRule release`，选择要试跑的分支，输入 `skyrule-YYYY.MM.DD`（例如 `skyrule-2026.12.30`）。以上两种试跑只生成 Actions 制品，不发 Release。

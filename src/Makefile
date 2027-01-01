@@ -73,7 +73,9 @@ endif
 PREFIX = /usr/local
 BINDIR = $(PREFIX)/bin
 
-### Built-in benchmark for pgo-builds
+### Keep upstream profile-build on the built-in bench unless explicitly selected.
+PROFILE_WORKLOAD ?= bench
+PYTHON ?= $(if $(filter Windows_NT,$(OS)),python,python3)
 PGOBENCH = $(RUN_PREFIX) ./$(EXE) bench
 
 ### Source and object files
@@ -159,6 +161,16 @@ else
    UNIVERSAL_BUILD=false
 endif
 
+
+ifneq (,$(filter profile-build,$(MAKECMDGOALS)))
+  ifeq ($(PROFILE_WORKLOAD),mixed)
+    ifeq ($(UNIVERSAL_BUILD),true)
+      $(error PROFILE_WORKLOAD=mixed requires a single native architecture)
+    endif
+  else ifneq ($(PROFILE_WORKLOAD),bench)
+    $(error PROFILE_WORKLOAD must be bench or mixed)
+  endif
+endif
 
 optimize = yes
 debug = no
@@ -1040,6 +1052,7 @@ help:
 	echo "" && \
 	echo "Advanced examples, for experienced users: " && \
 	echo "" && \
+	echo "make -j profile-build ARCH=native PROFILE_WORKLOAD=mixed  # native UCI training (default: bench)" && \
 	echo "make -j profile-build ARCH=x86-64-avxvnni" && \
 	echo "make -j profile-build ARCH=x86-64-avxvnni COMP=gcc CXX=g++-12.0" && \
 	echo 'make -j profile-build ARCH=x86-64-universal RUN_PREFIX="/path/to/sde -future --" CXX=g++-15' && \
@@ -1066,13 +1079,21 @@ build: net config-sanity
 	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) all
 
 profile-build: net config-sanity objclean profileclean
+ifeq ($(PROFILE_WORKLOAD),mixed)
+	$(call shell_quote,$(PYTHON)) -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else "Mixed PGO requires Python 3.8+")'
+	@test -r ../scripts/mixed_pgo.py || { echo 'Missing ../scripts/mixed_pgo.py' >&2; exit 1; }
+endif
 	@echo ""
 	@echo "Step 1/4. Building instrumented executable ..."
 	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) $(profile_make)
 	@echo ""
-	@echo "Step 2/4. Running benchmark for pgo-build ..."
-	$(PGOBENCH) > "$(scratch_prefix)PGOBENCH.out" 2>&1
+	@echo "Step 2/4. Running $(PROFILE_WORKLOAD) PGO training ..."
+ifeq ($(PROFILE_WORKLOAD),mixed)
+	$(call shell_quote,$(PYTHON)) ../scripts/mixed_pgo.py $(RUN_PREFIX) ./$(EXE)
+else
+	$(PGOBENCH) > "$(scratch_prefix)PGOBENCH.out" 2>&1 || { tail -n 20 "$(scratch_prefix)PGOBENCH.out"; exit 1; }
 	tail -n 4 "$(scratch_prefix)PGOBENCH.out"
+endif
 	@echo ""
 	@echo "Step 3/4. Building optimized executable ..."
 	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) objclean
@@ -1391,10 +1412,13 @@ endif
 
 clang-profile-use icx-profile-use: | $(patsubst %/,%,$(scratch_prefix))
 
+# Concurrent searches must not lose counter updates during mixed training.
+profile_update = $(if $(filter mixed,$(PROFILE_WORKLOAD)), -fprofile-update=atomic)
+
 clang-profile-make:
 	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) \
-	EXTRACXXFLAGS='-fprofile-generate ' \
-	EXTRALDFLAGS=' -fprofile-generate' \
+	EXTRACXXFLAGS='-fprofile-generate$(profile_update) ' \
+	EXTRALDFLAGS=' -fprofile-generate$(profile_update)' \
 	all
 
 clang-profile-use:
@@ -1407,12 +1431,15 @@ clang-profile-use:
 gcc-profile-make:
 	@mkdir -p profdir
 	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) \
-	EXTRACXXFLAGS='-fprofile-generate=profdir' \
+	EXTRACXXFLAGS='-fprofile-generate=profdir$(profile_update)' \
 	EXTRACXXFLAGS+=$(EXTRAPROFILEFLAGS) \
 	EXTRALDFLAGS='-lgcov' \
 	all
 
 gcc-profile-use:
+ifeq ($(PROFILE_WORKLOAD),mixed)
+	@test -n "$$(find profdir -name '*.gcda' -size +0c -print -quit)" || { echo 'Mixed PGO produced no GCC profile data' >&2; exit 1; }
+endif
 	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) \
 	EXTRACXXFLAGS='-fprofile-use=profdir -fno-peel-loops -fno-tracer' \
 	EXTRACXXFLAGS+=$(EXTRAPROFILEFLAGS) \
