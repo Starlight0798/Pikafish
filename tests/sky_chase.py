@@ -189,6 +189,18 @@ def run(engine):
             assert best(fen, cycle * 5, "d5c5") == "d5c5"
             assert best(fen, cycle * 6, "d5c5") == "(none)"
 
+            # With a rook missing, only the fifth quiet occurrence is a draw.
+            # Exercise placement reconstruction on both sides of the boundary.
+            fen = "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABN1 w - - 0 1"
+            cycle = "b0c2 b9c7 c2b0 c7b9 "
+            for repeats in (2, 3):
+                send("ucinewgame")
+                send("position fen " + fen + " moves " + cycle * repeats + "b0c2 b9c7 c2b0")
+                send("go depth 2 searchmoves c7b9")
+                info = wait_for("info depth 2 ")
+                assert (" score cp 0 " in info) == (repeats == 3), info
+                assert wait_for("bestmove ").split()[1] == "c7b9"
+
             send("setoption name Threads value 4")
             send("isready")
             wait_for("readyok")

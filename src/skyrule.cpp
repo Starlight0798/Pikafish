@@ -34,7 +34,7 @@ bool Position::sky_chase_legal(Move m, Bitboard existingCheckers) const {
 }
 
 SkyChaseMap Position::sky_chased(Color c, Bitboard exclude) {
-    ensure_extra_bitboards();
+    ensure_check_info();
     SkyChaseMap chase;
     Bitboard checkUs = st->checkersBB;
     Bitboard checkThem = checkers_to(sideToMove, king_square(~sideToMove));
@@ -127,7 +127,7 @@ bool Position::sky_mate_threat() {
     st = &pass;
     sideToMove = attacker;
     st->checkersBB = 0;
-    set_extra_bitboards();
+    clear_extra_bitboards();
     bool mate = false;
     for (Move m : MoveList<ALL>(*this))
     {
@@ -140,7 +140,7 @@ bool Position::sky_mate_threat() {
         sideToMove = ~attacker;
         st = &reply;
         st->checkersBB = checkers_to(attacker, king_square(sideToMove));
-        set_extra_bitboards();
+        clear_extra_bitboards();
         mate = checkers() && !MoveList<EVASIONS>(*this).size();
         move_piece(m.to_sq(), m.from_sq());
         if (taken)
@@ -188,7 +188,7 @@ bool Position::sky_fivefold() {
     };
     int matches = 1;
     for (int i = 4; i <= window && matches < 5; i += 2)
-        if (previous(i).key == st->key && previous(i).piecePlacement == st->piecePlacement)
+        if (previous(i).key == st->key && same_placement(i))
             ++matches;
     if (matches < 5)
         return false;
@@ -196,10 +196,11 @@ bool Position::sky_fivefold() {
     std::byte saved[offsetof(Position, filter)];
     std::memcpy(saved, (const void*) this, sizeof(saved));
     sky_init_ids();
+    const auto originalBoard = board;
     int quiet = 0;
     for (int d = 0; d <= window && quiet < 5; d += 2)
     {
-        if (st->key == previous(0).key && st->piecePlacement == previous(0).piecePlacement)
+        if (st->key == previous(0).key && board == originalBoard)
         {
             const bool idle = d == window || sky_classify_and_rewind(&previous(d + 1)) == SkyMove::Idle;
             const bool reply = d + 1 >= window || sky_classify_and_rewind(&previous(d + 2)) == SkyMove::Idle;

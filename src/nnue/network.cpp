@@ -68,6 +68,9 @@ void Network::load(const fs::path& rootDirectory, fs::path evalfilePath, EvalFil
     for (const auto& directory : dirs)
         if (evalFile.current != evalfilePath)
             load_external(directory, evalfilePath, evalFile);
+
+    if (!initialized)
+        evalFile.current.reset();
 }
 
 int Network::layer_stack(const Position& pos) const {
@@ -201,13 +204,9 @@ void Network::load_external(const fs::path& dir, const fs::path& evalfilePath, E
 }
 
 
-void Network::initialize() { initialized = true; }
-
-
 bool Network::load(std::istream& stream) {
-    initialize();
-
-    return read_parameters(stream);
+    initialized = read_parameters(stream);
+    return initialized;
 }
 
 
@@ -221,6 +220,13 @@ usize Network::get_content_hash() const {
         hash_combine(h, f);
     for (usize i = 0; i < storedLayerStacks; ++i)
         hash_combine(h, network[i]);
+    return h;
+}
+
+usize Network::get_layout_hash() {
+    usize h = FeatureTransformer::get_layout_hash();
+    hash_combine(h, NetworkArchitecture::get_layout_hash());
+    hash_combine(h, sizeof(Network));
     return h;
 }
 

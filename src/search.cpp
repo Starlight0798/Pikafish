@@ -889,10 +889,18 @@ Value Search::Worker::search(
                 if (depth >= 7 && ttData.move && pos.legal(ttData.move)
                     && !is_decisive(ttData.value))
                 {
-                    pos.do_move(ttData.move);
-                    Key nextPosKey = search_key(pos, pos.sky_limit());
+                    // key_after() omits the history-dependent SkyRule mask. Only
+                    // a reversible move reaching 12 plies can need that mask.
+                    Key nextPosKey;
+                    if (pos.rep_window() < 11 || pos.capture(ttData.move))
+                        nextPosKey = pos.key_after(ttData.move);
+                    else
+                    {
+                        pos.do_move(ttData.move);
+                        nextPosKey = search_key(pos, pos.sky_limit());
+                        pos.undo_move(ttData.move);
+                    }
                     auto [ttHitNext, ttDataNext, ttWriterNext] = tt.probe(nextPosKey);
-                    pos.undo_move(ttData.move);
 
                     // Check that the ttValue after the tt move would also trigger a cutoff
                     if (!is_valid(ttDataNext.value))
@@ -1197,8 +1205,7 @@ moves_loop:  // When in check, search starts here
             && is_valid(ttData.value) && !is_decisive(ttData.value) && (ttData.bound & BOUND_LOWER)
             && ttData.depth >= depth - 3 && !is_shuffling(move, ss, pos) && !seekMate)
         {
-            Value singularBeta =
-              ttData.value - (668 * depth + 1069 * (ss->ttPv && !PvNode) * depth) / 1024;
+            Value singularBeta = ttData.value - (668 + 1069 * (ss->ttPv && !PvNode)) * depth / 1024;
             Depth singularDepth = newDepth / 2;
 
             ss->excludedMove = move;
@@ -1358,7 +1365,7 @@ moves_loop:  // When in check, search starts here
 
             // If expected reduction is high, we reduce search depth here
             value = -search<NonPV>(pos, ss + 1, -(alpha + 1), -alpha,
-                                   newDepth - (r > 3141) - (r > 4874 && newDepth > 2), !cutNode);
+                                   newDepth - (r > 4075) * (1 + (newDepth > 2)), !cutNode);
         }
 
         // Step 20. For PV nodes only, do a full PV search on the first move
@@ -1501,13 +1508,24 @@ moves_loop:  // When in check, search starts here
         // multipliers larger than 900
         const int scaledBonus = std::min(148 * depth - 86, 2188) * bonusScale;
 
-        update_continuation_histories(ss - 1, pos.piece_on(prevSq), prevSq,
-                                      scaledBonus * 192 / 16384);
+        // Without a bonus only the entry with the constant of its own changes. The others stay as
+        // they are, and what is not written stays in the caches of the other threads.
+        if (!scaledBonus)
+        {
+            if ((ss - 2)->currentMove.is_ok())
+                (*(ss - 2)->continuationHistory)[pos.piece_on(prevSq)][prevSq] << 83;
+        }
+        else
+        {
+            update_continuation_histories(ss - 1, pos.piece_on(prevSq), prevSq,
+                                          scaledBonus * 192 / 16384);
 
-        mainHistory[~us][(ss - 1)->currentMove.raw()] << scaledBonus * 216 / 32768;
+            mainHistory[~us][(ss - 1)->currentMove.raw()] << scaledBonus * 216 / 32768;
 
-        if (type_of(pos.piece_on(prevSq)) != PAWN)
-            sharedHistory.pawn_entry(pos)[pos.piece_on(prevSq)][prevSq] << scaledBonus * 244 / 8192;
+            if (type_of(pos.piece_on(prevSq)) != PAWN)
+                sharedHistory.pawn_entry(pos)[pos.piece_on(prevSq)][prevSq]
+                  << scaledBonus * 244 / 8192;
+        }
     }
 
     // Bonus for the prior capture that caused the fail low
@@ -1876,9 +1894,7 @@ void update_continuation_histories(Stack* ss, Piece pc, Square to, int bonus) {
     static constexpr std::array<ConthistBonus, 5> conthist_bonuses = {
       {{1, 538}, {2, 319}, {3, 146}, {4, 260}, {6, 221}}};
 
-    // Multipliers for positive history consistency
-    constexpr int CMHCMultipliers[] = {98, 100, 101, 100, 116, 119};
-    int           positiveCount     = 0;
+    int positiveCount = 0;
 
     for (const auto [i, weight] : conthist_bonuses)
     {
@@ -1892,7 +1908,8 @@ void update_continuation_histories(Stack* ss, Piece pc, Square to, int bonus) {
             if (historyEntry > 0)
                 positiveCount++;
 
-            int multiplier = CMHCMultipliers[positiveCount];
+            // Scale up the update for consistently positive history
+            const int multiplier = 98 + 4 * positiveCount;
             historyEntry << bonus * weight * multiplier / 65536 + 83 * (i < 2);
         }
     }

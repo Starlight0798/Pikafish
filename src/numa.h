@@ -20,6 +20,7 @@
 #define NUMA_H_INCLUDED
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
@@ -1067,17 +1068,9 @@ class NumaConfig {
         // We try to gather this information from the sysfs first
         // https://www.kernel.org/doc/Documentation/ABI/stable/sysfs-devices-node
 
-        bool useFallback = false;
-        auto fallback    = [&]() {
-            useFallback = true;
-            cfg         = empty();
-        };
-
         // /sys/devices/system/node/online contains information about active NUMA nodes
         auto nodeIdsStr = read_file_to_string("/sys/devices/system/node/online");
-        if (!nodeIdsStr.has_value() || nodeIdsStr->empty())
-            fallback();
-        else
+        if (nodeIdsStr.has_value() && !nodeIdsStr->empty())
         {
             remove_whitespace(*nodeIdsStr);
             for (usize n : indices_from_shortened_string(*nodeIdsStr))
@@ -1091,7 +1084,7 @@ class NumaConfig {
                 // to have some whitespace, so we need to handle that.
                 if (!cpuIdsStr.has_value())
                 {
-                    fallback();
+                    cfg = empty();
                     break;
                 }
                 else
@@ -1102,13 +1095,6 @@ class NumaConfig {
                             cfg.add_cpu_to_node(n, c);
                 }
             }
-        }
-
-        if (useFallback)
-        {
-            for (CpuIndex c = 0; c < SYSTEM_THREADS_NB; ++c)
-                if (is_cpu_allowed(c))
-                    cfg.add_cpu_to_node(NumaIndex{0}, c);
         }
 
 #elif defined(_WIN64)
@@ -1138,6 +1124,13 @@ class NumaConfig {
         abort();  // should not reach here
 
 #endif
+
+        if (cfg.num_cpus() == 0)
+        {
+            for (CpuIndex c = 0; c < SYSTEM_THREADS_NB; ++c)
+                if (is_cpu_allowed(c))
+                    cfg.add_cpu_to_node(NumaIndex{0}, c);
+        }
 
         return cfg;
     }
@@ -1504,12 +1497,14 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
     LazyNumaReplicatedSystemWide(LazyNumaReplicatedSystemWide&& other) noexcept :
         NumaReplicatedBase(std::move(other)),
         instances(std::exchange(other.instances, {})),
+        present(std::exchange(other.present, {})),
         contentId(other.contentId) {}
 
     LazyNumaReplicatedSystemWide& operator=(const LazyNumaReplicatedSystemWide&) = delete;
     LazyNumaReplicatedSystemWide& operator=(LazyNumaReplicatedSystemWide&& other) noexcept {
         NumaReplicatedBase::operator=(*this, std::move(other));
         instances = std::exchange(other.instances, {});
+        present   = std::exchange(other.present, {});
         contentId = other.contentId;
 
         return *this;
@@ -1567,6 +1562,9 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
     mutable std::vector<SystemWideSharedConstant<T>> instances;
     mutable std::mutex                               mutex;
 
+    // Tells which instances are complete, for the threads that look without taking the lock
+    mutable std::vector<std::atomic<bool>> present;
+
     // All instances are shared under the same identifier, as they have the same content.
     // Otherwise those on the same system NUMA node would not share their memory.
     usize contentId = 0;
@@ -1591,14 +1589,14 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
     void ensure_present(NumaIndex idx) const {
         assert(idx < instances.size());
 
-        if (instances[idx] != nullptr)
+        if (present[idx].load(std::memory_order_acquire))
             return;
 
         assert(idx != 0);
 
         std::unique_lock<std::mutex> lock(mutex);
         // Check again for races.
-        if (instances[idx] != nullptr)
+        if (present[idx].load(std::memory_order_relaxed))
             return;
 
         const NumaConfig& cfg = get_numa_config();
@@ -1606,6 +1604,8 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
             instances[idx] = SystemWideSharedConstant<T>(contentId, get_discriminator(idx),
                                                          copy_of(*instances[0]));
         });
+
+        present[idx].store(true, std::memory_order_release);
     }
 
     void prepare_replicate_from(LargePagePtr<T>&& source) {
@@ -1640,6 +1640,9 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
             assert(cfg.num_numa_nodes() == 1);
             instances.emplace_back(contentId, get_discriminator(0), init);
         }
+
+        present    = std::vector<std::atomic<bool>>(instances.size());
+        present[0] = has_value();
     }
 };
 
