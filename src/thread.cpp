@@ -322,6 +322,19 @@ bool ThreadPool::start_thinking(Position& pos, Search::LimitsType limits, Positi
     if (secondary && (rootMoves.empty() || otherMoves.empty() || size() < 4))
         return false;
 
+    // Snapshot before tm.init() can convert the main worker's limits to nodes.
+    fastHit = {};
+    if (limits.ponderMode)
+    {
+        const auto& options = main_thread()->worker->options;
+        fastHit.enabled = options[secondary ? "WB_FastHitDual" : "WB_FastHitSingle"];
+        fastHit.eligible = fastHit.enabled && limits.pureMovetime && !limits.npmsec
+                        && !options["nodestime"];
+        fastHit.timing  = options["WB_FastHitTiming"];
+        fastHit.startUs = limits.startTimeUs;
+        fastHit.budget  = limits.movetime;
+    }
+
     split             = size() - (secondary ? size() / 4 : 0);
     ponderId          = id;
     secondarySelected = false;
@@ -337,6 +350,8 @@ bool ThreadPool::start_thinking(Position& pos, Search::LimitsType limits, Positi
             auto&      root   = second ? *secondary : pos;
             auto&      w      = *worker->worker;
             w.limits          = limits;
+            w.firstIterationReady = false;
+            w.completedDepth = 0;
             w.nodes = w.bestMoveChanges = 0;
             w.nmpMinPly = w.rootDepth = 0;
             w.rootMoves = second ? otherMoves : rootMoves;
@@ -355,23 +370,99 @@ bool ThreadPool::start_thinking(Position& pos, Search::LimitsType limits, Positi
     return true;
 }
 
-Thread* ThreadPool::get_best_thread() const {
+bool ThreadPool::selected_ready() const {
+    if (!secondarySelected)
+        return main_thread()->worker->firstIterationReady;
+    return std::any_of(threads.begin() + split, threads.end(),
+                       [](const auto& th) { return th->worker->firstIterationReady.load(); });
+}
+
+bool ThreadPool::ponderhit(u32 id, bool secondary) {
+    std::lock_guard lock(ponderTransition);
+    if (id != ponderId || !main_manager()->ponder || stop)
+        return false;
+
+    // Select before sampling readiness or releasing either exit from the wait.
+    secondarySelected = secondary;
+    auto& h = fastHit;
+    h.branch = secondary ? 2 : 1;
+    if (h.eligible || h.timing)
+    {
+        h.elapsedUs = now_us() - h.startUs;
+        h.ready     = selected_ready();
+        h.applied   = h.eligible && h.ready && h.elapsedUs / 1000 >= h.budget;
+        if (h.applied)
+        {
+            if (h.timing)
+                h.stopUs = now_us();
+            stop = true;
+        }
+    }
+    main_manager()->ponder = false;
+    return true;
+}
+
+void ThreadPool::request_stop() {
+    std::lock_guard lock(ponderTransition);
+    stop = true;
+}
+
+ThreadPool::FastHit ThreadPool::finish_ponder() {
+    std::lock_guard lock(ponderTransition);
+    stop = true;
+    return fastHit;
+}
+
+void ThreadPool::FastHit::report(i64 mainUs, i64 joinedUs, i64 selectedUs) const {
+    if (!timing || !branch)
+        return;
+
+    const char* reason = !enabled                       ? "disabled"
+                       : !eligible                      ? "limits"
+                       : elapsedUs / 1000 < budget      ? "early"
+                       : !ready                         ? "not_ready"
+                                                        : "applied";
+    const i64 finalize = selectedUs < 0 ? -1 : now_us() - selectedUs;
+    sync_cout << "info string wbfasthit_v1 eligible " << int(eligible) << " applied " << int(applied)
+              << " reason " << reason << " elapsed_us " << elapsedUs << " branch " << branch
+              << " ready " << int(ready) << " stop_to_main_us " << (applied ? mainUs - stopUs : -1)
+              << " join_us " << (mainUs < 0 ? -1 : joinedUs - mainUs)
+              << " select_us " << (joinedUs < 0 ? -1 : selectedUs - joinedUs)
+              << " finalize_us " << finalize << sync_endl;
+}
+
+Thread* ThreadPool::get_best_thread(bool completedOnly) const {
 
     const bool second = secondarySelected;
     const auto first  = second ? threads.begin() + split : threads.begin();
     const auto last   = second ? threads.end() : threads.begin() + split;
-    Thread* bestThread = first->get();
+    const auto eligible = [completedOnly](const auto& th) {
+        return !completedOnly || th->worker->completedDepth > 0;
+    };
+    Thread* bestThread = std::find_if(first, last, eligible)->get();
     Value   minScore   = VALUE_INFINITE;
 
     std::unordered_map<Move, i64, Move::MoveHash> votes(
       2 * std::min(size(), bestThread->worker->rootMoves.size()));
 
     for (auto it = first; it != last; ++it)
-        minScore = std::min(minScore, (*it)->worker->rootMoves[0].score);
+    {
+        if (!eligible(*it))
+            continue;
+        auto& w = *(*it)->worker;
+        if (completedOnly)
+        {
+            w.rootMoves.swap(w.completedPVs);
+            w.rootDepth = w.completedDepth;
+        }
+        minScore = std::min(minScore, w.rootMoves[0].score);
+    }
 
     // Vote only among workers searching the selected root.
     for (auto it = first; it != last; ++it)
     {
+        if (!eligible(*it))
+            continue;
         const auto& best = (*it)->worker->rootMoves[0];
         votes[best.pv[0]] += best.score - minScore + 14;
     }
@@ -379,6 +470,8 @@ Thread* ThreadPool::get_best_thread() const {
     for (auto it = first; it != last; ++it)
     {
         const auto& th = *it;
+        if (!eligible(th))
+            continue;
         const auto& bestThreadMove = bestThread->worker->rootMoves[0];
         const auto& newThreadMove  = th->worker->rootMoves[0];
 

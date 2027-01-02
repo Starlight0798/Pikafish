@@ -113,6 +113,9 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
       "Ponder", Option(false));
 
     options.add("WB_DualPonderV1", Option(false));
+    options.add("WB_FastHitSingle", Option(true));
+    options.add("WB_FastHitDual", Option(true));
+    options.add("WB_FastHitTiming", Option(false));
 
     options.add(  //
       "MultiPV", Option(1, 1, MAX_MOVES));
@@ -157,7 +160,7 @@ void Engine::go(Search::LimitsType& limits) {
 }
 
 std::string Engine::dual_ponder(u32 id, const std::string& primary, const std::string& secondary,
-                                TimePoint start, TimePoint movetime) {
+                                i64 startUs, TimePoint movetime) {
     if (!options["WB_DualPonderV1"] || !options["Ponder"])
         return "disabled";
     if (id <= lastPonderId)
@@ -199,10 +202,12 @@ std::string Engine::dual_ponder(u32 id, const std::string& primary, const std::s
 
     verify_network();
     Search::LimitsType limits;
-    limits.startTime  = start;
-    limits.movetime   = movetime;
-    limits.ponderMode = true;
-    pendingPonderId   = id;
+    limits.startTimeUs  = startUs;
+    limits.startTime    = startUs / 1000;
+    limits.movetime     = movetime;
+    limits.ponderMode   = true;
+    limits.pureMovetime = true;
+    pendingPonderId     = id;
     if (!threads.start_thinking(*first, limits, second.get(), id))
     {
         pendingPonderId = 0;
@@ -216,15 +221,12 @@ std::string Engine::dual_ponder(u32 id, const std::string& primary, const std::s
 bool Engine::dual_ponderhit(u32 id, bool secondary) {
     if (!id || !pendingPonderId.compare_exchange_strong(id, 0))
         return false;
-    if (secondary)
-        threads.select_secondary();
-    threads.main_manager()->ponder = false;
-    return true;
+    return threads.ponderhit(id, secondary);
 }
 
 void Engine::stop() {
     pendingPonderId = 0;
-    threads.stop = true;
+    threads.request_stop();
 }
 
 void Engine::search_clear() {
@@ -332,8 +334,12 @@ void Engine::set_tt_size(usize mb) {
 }
 
 void Engine::set_ponderhit(bool b) {
-    if (!pendingPonderId)
-        threads.main_manager()->ponder = b;
+    if (pendingPonderId)
+        return;
+    if (b)
+        threads.main_manager()->ponder = true;
+    else
+        threads.ponderhit(0, false);
 }
 
 // network related

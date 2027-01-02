@@ -162,6 +162,8 @@ struct LimitsType {
     int                      movestogo, depth, mate, perft, infinite;
     u64                      nodes;
     bool                     ponderMode;
+    i64                      startTimeUs = 0;
+    bool                     pureMovetime = false;
 };
 
 
@@ -328,6 +330,12 @@ class Worker {
     RootMoves rootMoves;
     Depth     rootDepth;
     bool      seekMate = false;
+
+    // Only readiness is observed before join. Keep completed PVs separate from
+    // the root moves being updated in the next (possibly interrupted) iteration.
+    std::atomic_bool firstIterationReady{false};
+    RootMoves        completedPVs;
+    Depth            completedDepth = 0;
 
     PVMoves lastIterationIdxPV;
 

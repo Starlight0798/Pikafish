@@ -70,7 +70,7 @@ class Engine {
     // non blocking call to start searching
     void go(Search::LimitsType&);
     std::string dual_ponder(u32 id, const std::string& primary, const std::string& secondary,
-                            TimePoint start, TimePoint movetime);
+                            i64 startUs, TimePoint movetime);
     bool dual_ponderhit(u32 id, bool secondary);
     // non blocking call to stop searching
     void stop();

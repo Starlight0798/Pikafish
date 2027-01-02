@@ -134,8 +134,25 @@ class ThreadPool {
     ThreadPool& operator=(ThreadPool&&)      = delete;
 
     bool  start_thinking(Position&, Search::LimitsType, Position* secondary = nullptr, u32 id = 0);
-    // The command thread selects once, before releasing the ponder wait.
-    void select_secondary() { secondarySelected = true; }
+    // Serialize promotion with callback cancellation and the final output boundary.
+    bool ponderhit(u32 id, bool secondary);
+    void request_stop();
+    bool selected_ready() const;
+    bool track_iterations() const { return fastHit.eligible || fastHit.timing; }
+    bool fast_hit_enabled() const { return fastHit.eligible; }
+
+    struct FastHit {
+        bool      enabled = false, eligible = false, timing = false;
+        i64       startUs = 0;
+        TimePoint budget = 0;
+        int       branch = 0;
+        bool      ready = false, applied = false;
+        i64       elapsedUs = 0, stopUs = 0;
+
+        void report(i64 mainUs = -1, i64 joinedUs = -1, i64 selectedUs = -1) const;
+    };
+    FastHit finish_ponder();
+
     bool secondary_selected() const { return secondarySelected; }
     u32  ponder_id() const { return ponderId; }
     void  run_on_thread(usize threadId, std::function<void()> f);
@@ -149,7 +166,7 @@ class ThreadPool {
     Search::SearchManager* main_manager();
     Thread*                main_thread() const { return threads.front().get(); }
     u64                    nodes_searched() const;
-    Thread*                get_best_thread() const;
+    Thread*                get_best_thread(bool completedOnly) const;
     void                   start_searching();
     void                   wait_for_search_finished() const;
 
@@ -169,6 +186,9 @@ class ThreadPool {
     auto empty() const noexcept { return threads.empty(); }
 
    private:
+    std::mutex ponderTransition;
+    FastHit    fastHit;
+
     // Immutable from worker launch until the last worker has joined.
     usize            split = 0;
     u32              ponderId = 0;

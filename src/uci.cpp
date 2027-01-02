@@ -116,7 +116,11 @@ void UCIEngine::loop() {
         // has played. The search should continue, but should also switch from pondering
         // to the normal search.
         else if (token == "ponderhit")
-            engine.set_ponderhit(false);
+        {
+            is >> std::ws;
+            if (is.eof())
+                engine.set_ponderhit(false);
+        }
 
         else if (token == "wbponder" || token == "wbponderhit")
             wbponder(is, token == "wbponderhit");
@@ -180,7 +184,7 @@ void UCIEngine::loop() {
 // V1 deliberately has a closed grammar. Never feed partial arguments to the
 // permissive standard go parser. Rejection does not terminate a live search.
 void UCIEngine::wbponder(std::istream& is, bool hit) {
-    const auto start = now();
+    const auto startUs = hit ? 0 : now_us();
     std::string token, primary, secondary, branch;
     u32 id = 0, msBudget = 0;
     auto word = [&](const char* expected) { return (is >> token) && token == expected; };
@@ -210,7 +214,7 @@ void UCIEngine::wbponder(std::istream& is, bool hit) {
         || primary.size() != 4 || secondary.size() != 4
         || primary != to_lower(primary) || secondary != to_lower(secondary))
         return reject("arguments");
-    if (auto reason = engine.dual_ponder(id, primary, secondary, start, msBudget); !reason.empty())
+    if (auto reason = engine.dual_ponder(id, primary, secondary, startUs, msBudget); !reason.empty())
         reject(reason);
 }
 
@@ -218,10 +222,15 @@ Search::LimitsType UCIEngine::parse_limits(std::istream& is) {
     Search::LimitsType limits;
     std::string        token;
 
-    limits.startTime = now();  // The search starts as early as possible
+    limits.startTimeUs = now_us();  // The search starts as early as possible
+    limits.startTime   = limits.startTimeUs / 1000;
 
+    // Keep the normal permissive parser, but only fast-hit the two bare
+    // arguments. Even a zero-valued extra limit must disqualify the command.
+    int arguments = 0;
     while (is >> token)
     {
+        ++arguments;
         if (token == "searchmoves")  // Needs to be the last command on the line
         {
             while (is >> token)
@@ -244,7 +253,10 @@ Search::LimitsType UCIEngine::parse_limits(std::istream& is) {
         else if (token == "nodes")
             is >> limits.nodes;
         else if (token == "movetime")
+        {
             is >> limits.movetime;
+            limits.pureMovetime = limits.movetime > 0 && (is.eof() || std::isspace(is.peek()));
+        }
         else if (token == "mate")
             is >> limits.mate;
         else if (token == "perft")
@@ -257,6 +269,8 @@ Search::LimitsType UCIEngine::parse_limits(std::istream& is) {
         if (is.fail())
             terminate_on_critical_error("Invalid argument for '" + token + "'");
     }
+
+    limits.pureMovetime = limits.pureMovetime && arguments == 2 && limits.ponderMode;
 
     // Sanitize negative time values, zero for stm means no TM
     for (auto* t : {&limits.time[WHITE], &limits.time[BLACK], &limits.movetime})

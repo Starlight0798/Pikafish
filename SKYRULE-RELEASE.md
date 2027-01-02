@@ -32,6 +32,12 @@ info string wbponder id 1 selected branch 2
 
 示例为 8 线程。两路各自验证天规与终局；共用 TT、常驻线程池与一个计时器，第二路占 `floor(N/4)`。拒绝时返回 `info string wbponder id N rejected 原因`，不启动搜索，也不输出 bestmove。命中第一路用 `branch 1`；标记 `selected branch 2` 之前的进度只属于第一路。错误命中返回 `info string wbponderhit id N rejected 原因`，不改变搜索。未命中用 `stop`，收到唯一的 `bestmove` 后丢弃再重搜；不要在搜索中修改选项。两个平台均运行 `python tests/dual_ponder.py ENGINE` 覆盖普通 UCI、线程重配、禁着、过期指令和取消。
 
+## FastHit：固定步时预判命中收尾
+
+`WB_FastHitSingle` 和 `WB_FastHitDual` 是独立的 UCI check 选项，默认开启。只处理 `go ponder movetime M`（无其他限制）和有效的 `wbponder` 命中，且 `nodestime` 为零。从命令解析起已过至少 M 毫秒、所选分支已有完整迭代时才提前请求停止。等待所有线程退出后，仅在所选分支有完整结果的线程中按原规则投票。未达到条件时按原有命中流程继续。`stop` 不是命中，不能替代 `wbponderhit`。
+
+`WB_FastHitTiming` 默认关闭。启用后，有效命中在 `bestmove` 前（第二路在 `selected branch 2` 后）输出一行 `info string wbfasthit_v1`，后跟空格分隔的键值对：`eligible`（开关及时间模式允许）、`applied`、`reason`（`applied` / `disabled` / `limits` / `early` / `not_ready`）、`branch`、`ready`、`elapsed_us`、`stop_to_main_us`、`join_us`、`select_us`、`finalize_us`。时间为单调时钟微秒，负值表示不适用；最后一段截至写出诊断前，不含管道传输。`python tests/fast_hit.py ENGINE` 在两端原生构建后执行。
+
 ## 发布流程
 
 1. 在 `perf/pluto/m4-profile` 分支把 `[skyrule-trial]` 写入本次推送的最后一条提交说明，即可触发双平台试构建。包名日期取提交日期。无需先合并到默认分支，普通分支推送不执行构建。工作流进入默认分支后，也可在 GitHub 手动运行 `Native SkyRule release`，选择要试跑的分支，输入 `skyrule-YYYY.MM.DD`（例如 `skyrule-2026.12.30`）。以上两种试跑只生成 Actions 制品，不发 Release。

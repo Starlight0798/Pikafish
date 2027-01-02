@@ -275,6 +275,7 @@ void Search::Worker::start_searching() {
         main_manager()->updates.onUpdateNoMoves({0, {VALUE_DRAW, rootPos}});
         while (!threads.stop && (main_manager()->ponder || limits.infinite))
         {}
+        threads.finish_ponder().report();
         main_manager()->updates.onBestmove(UCIEngine::move(rootMoves.front().pv[0]), "");
         return;
     }
@@ -287,6 +288,7 @@ void Search::Worker::start_searching() {
         // Wait for "stop" or "ponderhit" in ponder and infinite mode (see below)
         while (!threads.stop && (main_manager()->ponder || limits.infinite))
         {}
+        threads.finish_ponder().report();
         main_manager()->updates.onBestmove(UCIEngine::move(Move::none()), "");
         return;
     }
@@ -305,10 +307,13 @@ void Search::Worker::start_searching() {
 
     // Stop the threads if not already stopped (also raise the stop if "ponderhit"
     // just reset threads.ponder).
-    threads.stop = true;
+    const auto hit = threads.finish_ponder();
+    const bool timed = hit.timing && hit.branch;
+    const i64  mainUs = timed ? now_us() : -1;
 
     // Wait until all threads have finished
     threads.wait_for_search_finished();
+    const i64 joinedUs = timed ? now_us() : -1;
 
     // When playing in 'nodes as time' mode, subtract the searched nodes from
     // the available ones before exiting.
@@ -319,7 +324,9 @@ void Search::Worker::start_searching() {
     Worker* bestThread = this;
 
     if (!limits.depth)
-        bestThread = threads.get_best_thread()->worker.get();
+        bestThread = threads.get_best_thread(hit.applied)->worker.get();
+
+    const i64 selectedUs = timed ? now_us() : -1;
 
     // Output boundary: any primary PV already buffered in the pipe precedes
     // this marker. All helpers have joined; only the selected root follows.
@@ -335,7 +342,7 @@ void Search::Worker::start_searching() {
         uciPvSent = false;
 
     // Send PV info if it has changed since last output in iterative_deepening()
-    if (!uciPvSent || bestThread != this)
+    if (!uciPvSent || bestThread != this || hit.applied)
         main_manager()->output_pv(*bestThread, threads, tt, bestThread->rootDepth);
 
     std::string ponder;
@@ -343,6 +350,7 @@ void Search::Worker::start_searching() {
         ponder = UCIEngine::move(bestThread->rootMoves[0].pv[1]);
 
     auto bestmove = UCIEngine::move(bestThread->rootMoves[0].pv[0]);
+    hit.report(mainUs, joinedUs, selectedUs);
     main_manager()->updates.onBestmove(bestmove, ponder);
 }
 
@@ -498,6 +506,19 @@ bool Search::Worker::iterative_deepening() {
             // For an aborted d1 search we label the loss score as inexact
             else if (abortedLossSearch)
                 rootMoves[0].inexactLower = true;
+        }
+
+        // Publish only after the entire MultiPV iteration and mate recovery.
+        // The command thread never reads live PVs or depth, even on a hit.
+        if (threads.track_iterations() && pvIdx == multiPV && !threads.stop)
+        {
+            if (threads.fast_hit_enabled())
+            {
+                completedPVs.assign(rootMoves.begin(), rootMoves.begin() + multiPV);
+                completedDepth = rootDepth;
+            }
+            if (rootDepth == 1)
+                firstIterationReady = true;
         }
 
         // Have we found a "mate in x" after a completed iteration?

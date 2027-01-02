@@ -57,7 +57,9 @@ jobs:
         if: runner.os == 'macOS'
         run: bash scripts/build-m4.sh native
       - name: Exercise standard UCI and dual ponder on final bytes
-        run: python tests/dual_ponder.py native/${{ matrix.exe }}
+        run: |
+          python tests/dual_ponder.py native/${{ matrix.exe }}
+          python tests/fast_hit.py native/${{ matrix.exe }}
       - name: Verify the final bytes on their native OS
         run: python tests/verify_release.py native/${{ matrix.exe }} --starts 100 --report native/verification.json
       - uses: actions/upload-artifact@v4
